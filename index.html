@@ -79,11 +79,10 @@
   /** @type {Map<string, Command>} */
   // prettier-ignore
   const COMMANDS = new Map([
-    ['a', { name: 'Claude', searchTemplate: '/new?q={}', suggestions: ['a/chatgpt', 'a/grok', 'a/gemini', 'a/lumo'], url: 'https://claude.ai/new' }],
+    ['a', { name: 'Claude', searchTemplate: '/new?q={}', suggestions: ['a/antigravity', 'a/chatgpt', 'a/grok'], url: 'https://claude.ai/new' }],
+    ['a/antigravity', { icon: 'antigravity', url: 'https://antigravity.google.com' }],
     ['a/chatgpt', { icon: 'openai', url: 'https://chatgpt.com' }],
-    ['a/gemini', { icon: 'gemini', url: 'https://gemini.google.com' }],
     ['a/grok', { url: 'https://grok.com' }],
-    ['a/lumo', { icon: 'proton-lumo', url: 'https://lumo.proton.me/u/0' }],
     ['c', { name: 'Convex', url: 'https://dashboard.convex.dev' }],
     ['d', { name: 'Discord', url: 'https://discord.com/channels/@me' }],
     ['f', { name: 'Cloudflare', url: 'https://dash.cloudflare.com' }],
