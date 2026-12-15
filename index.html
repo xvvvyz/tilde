@@ -79,19 +79,16 @@
   /** @type {Map<string, Command>} */
   // prettier-ignore
   const COMMANDS = new Map([
-    ['a', { name: 'Claude', searchTemplate: '/new?q={}', suggestions: ['a/antigravity', 'a/chatgpt', 'a/grok'], url: 'https://claude.ai/new' }],
-    ['a/antigravity', { icon: 'antigravity', url: 'https://antigravity.google.com' }],
-    ['a/chatgpt', { icon: 'openai', url: 'https://chatgpt.com' }],
-    ['a/grok', { url: 'https://grok.com' }],
+    ['a', { name: 'Duet', url: 'https://claude.ai/duet' }],
     ['c', { name: 'Convex', url: 'https://dashboard.convex.dev' }],
-    ['d', { name: 'Discord', url: 'https://discord.com/channels/@me' }],
+    ['d', { icon: 'drive', name: 'Drive', searchTemplate: '/drive/u/0/search?q={}', url: 'https://drive.google.com/drive/u/0/my-drive' }],
     ['f', { name: 'Cloudflare', url: 'https://dash.cloudflare.com' }],
     ['g', { name: 'GitHub', searchTemplate: '/search?q={}', suggestions: ['g/copilot', 'g/trending'], url: 'https://github.com' }],
     ['m', { icon: 'gmail', name: 'Gmail', searchTemplate: '/mail/u/0/#search/{}', url: 'https://mail.google.com/mail/u/0/#inbox' }],
+    ['o', { icon: 'googlemaps', name: 'Maps', searchTemplate: '/maps/search/{}', url: 'https://www.google.com/maps' }],
     ['q', { icon: 'quickbooks', name: 'QuickBooks', url: 'https://qbo.intuit.com' }],
     ['s', { name: 'Slack', url: 'https://app.slack.com/client/T03VB9LJ0AF' }],
     ['t', { icon: 'https://cdn.jsdelivr.net/gh/selfhst/icons/svg/ticktick.svg', name: 'TickTick', url: 'https://ticktick.com/webapp/#q/today/tasks' }],
-    ['v', { icon: 'drive', name: 'Drive', searchTemplate: '/drive/u/0/search?q={}', url: 'https://drive.google.com/drive/u/0/my-drive' }],
     ['x', { name: 'Tailscale', suggestions: SERVICES.map(({ name }) => `x/${name}`), url: 'https://login.tailscale.com/admin' }],
     ...SERVICES.map(({ name, host = name, icon = host, searchTemplate }) => [`x/${name}`, { icon, searchTemplate, url: `https://${host}.xvyz.co` }]),
     ['y', { name: 'YouTube', searchTemplate: '/results?search_query={}', url: 'https://www.youtube.com/feed/subscriptions' }],
