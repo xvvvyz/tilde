@@ -7,43 +7,29 @@
 
 <style>
   @font-face {
-    font-family: 'SpaceGrotesk';
-    font-style: normal;
-    font-weight: normal;
+    font-family: SpaceGrotesk;
     src: url('./fonts/SpaceGrotesk-Regular.woff2') format('woff2');
     font-display: swap;
   }
 
   @font-face {
-    font-family: 'SpaceGrotesk';
-    font-style: normal;
+    font-family: SpaceGrotesk;
     font-weight: bold;
     src: url('./fonts/SpaceGrotesk-Bold.woff2') format('woff2');
     font-display: swap;
   }
 
   :root {
-    --color-background: #111;
-    --color-text-subtle: #888;
-    --color-text: #eee;
-    --color-text-faint: color-mix(in srgb, var(--color-text) 55%, transparent);
-    --color-highlight: color-mix(in srgb, var(--color-text) 9%, transparent);
+    --color-background: light-dark(#e8e8e8, #111);
+    --color-text-subtle: light-dark(#606060, #888);
+    --color-text: light-dark(#111, #eee);
     --font-family: SpaceGrotesk, -apple-system, Helvetica, sans-serif;
     --font-size: clamp(16px, 1.5vw, 18px);
     --transition-speed: 200ms;
   }
-
-  @media (prefers-color-scheme: light) {
-    :root {
-      --color-background: #e8e8e8;
-      --color-text-subtle: #606060;
-      --color-text: #111;
-    }
-  }
 </style>
 
 <script type="module">
-  /** @type {AppConfig} */
   const CONFIG = {
     commandPathDelimiter: '/',
     commandSearchDelimiter: ' ',
@@ -57,7 +43,7 @@
     suggestionLimit: 10,
   };
 
-  // self-hosted at <host>.xvyz.co, opened as x/<name>, most used first
+  // self-hosted at <name>.xvyz.co, opened as x/<name>, most used first
   // prettier-ignore
   const SERVICES = [
     { name: 'jellyfin', searchTemplate: '/web/#/search?query={}' },
@@ -71,11 +57,7 @@
     { icon: 'bazarr-light', name: 'bazarr' },
   ];
 
-  // named entries appear in the list, in insertion order. an icon is svg
-  // markup, an svg url or a slug, taken from the hostname unless set: the
-  // svgl logo if it has several colors, else the simple icons glyph, else the
-  // selfhst icon.
-  /** @type {Map<string, Command>} */
+  // named entries show in the grid; icon defaults to hostname (svgl -> simpleicons -> selfhst)
   // prettier-ignore
   const COMMANDS = new Map([
     ['a', { icon: 't3-code-light', name: 'Code', url: 'https://code.xvyz.co' }],
@@ -89,1219 +71,509 @@
     ['s', { name: 'Slack', url: 'https://app.slack.com/client/T03VB9LJ0AF' }],
     ['t', { icon: 'https://cdn.jsdelivr.net/gh/selfhst/icons/svg/ticktick.svg', name: 'TickTick', url: 'https://ticktick.com/webapp/#q/today/tasks' }],
     ['x', { name: 'Tailscale', suggestions: SERVICES.map(({ name }) => `x/${name}`), url: 'https://login.tailscale.com/admin' }],
-    ...SERVICES.map(({ name, host = name, icon = host, searchTemplate }) => [`x/${name}`, { icon, searchTemplate, url: `https://${host}.xvyz.co` }]),
+    ...SERVICES.map(({ name, icon = name, searchTemplate }) => [`x/${name}`, { icon, searchTemplate, url: `https://${name}.xvyz.co` }]),
     ['y', { name: 'YouTube', searchTemplate: '/results?search_query={}', url: 'https://www.youtube.com/feed/subscriptions' }],
   ]);
 
-  /**
-   * @typedef {object} AppConfig
-   * @property {string} commandPathDelimiter
-   * @property {string} commandSearchDelimiter
-   * @property {string} defaultSearchTemplate
-   * @property {string} fallbackIconTemplate
-   * @property {string} iconTemplate
-   * @property {string} logoTemplate
-   * @property {boolean} openLinksInNewTab
-   * @property {number} suggestionLimit
-   */
-
-  /**
-   * @typedef {object} Command
-   * @property {string} url
-   * @property {string=} icon
-   * @property {string=} name
-   * @property {string=} searchTemplate
-   * @property {string[]=} suggestions
-   */
-
-  /**
-   * @typedef {object} ParsedQuery
-   * @property {string} query
-   * @property {string} url
-   * @property {string=} key
-   * @property {string=} path
-   * @property {string=} search
-   * @property {string=} splitBy
-   */
-
-  /**
-   * @param {string} id
-   * @returns {HTMLTemplateElement}
-   */
-  function getTemplate(id) {
-    const template = document.getElementById(id);
-
-    if (!(template instanceof HTMLTemplateElement)) {
-      throw new Error(`Template #${id} not found`);
-    }
-
-    return template;
-  }
-
-  const TEMPLATES = {
-    command: getTemplate('command-template'),
-    commands: getTemplate('commands-template'),
-    icon: getTemplate('icon-template'),
-    match: getTemplate('match-template'),
-    search: getTemplate('search-template'),
-    suggestion: getTemplate('suggestion-template'),
-  };
-
-  /**
-   * @param {string} value
-   * @returns {string}
-   */
-  function escapeRegexCharacters(value) {
-    return value.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
-  }
-
-  /**
-   * @param {string} template
-   * @param {string} value
-   * @returns {string}
-   */
-  function fillTemplate(template, value) {
-    return template.replace(/{}/g, encodeURIComponent(value));
-  }
-
-  /**
-   * @param {string} value
-   * @returns {boolean}
-   */
-  function hasProtocol(value) {
-    return /^[a-zA-Z]+:\/\//i.test(value);
-  }
-
-  /**
-   * @param {string} value
-   * @returns {boolean}
-   */
-  function isUrl(value) {
-    return /^((https?:\/\/)?[\w-]+(\.[\w-]+)+\.?(:\d+)?(\/\S*)?)$/i.test(value);
-  }
-
-  /**
-   * @param {string} value
-   * @param {string} delimiter
-   * @returns {[string, string?]}
-   */
-  function splitOnce(value, delimiter) {
-    const delimiterIndex = value.indexOf(delimiter);
-
-    if (delimiterIndex === -1) return [value];
-
-    return [
-      value.slice(0, delimiterIndex),
-      value.slice(delimiterIndex + delimiter.length),
-    ];
-  }
-
-  /**
-   * @param {string} raw
-   * @param {Map<string, Command>} commands
-   * @param {AppConfig} config
-   * @returns {ParsedQuery}
-   */
-  function parseQuery(raw, commands, config) {
-    const query = raw.trim();
-
-    if (isUrl(query)) {
-      const url = hasProtocol(query) ? query : `https://${query}`;
-      return { query, url };
-    }
-
-    if (commands.has(query)) {
-      const { url } = commands.get(query);
-      return { key: query, query, url };
-    }
-
-    let splitBy = config.commandSearchDelimiter;
-    const [searchKey, rawSearch] = splitOnce(query, splitBy);
-
-    // only a command with a search template searches, so a web search that
-    // happens to start with a command's key is still a web search
-    const searchCommand = commands.get(searchKey);
-
-    if (searchCommand?.searchTemplate) {
-      const template = new URL(searchCommand.searchTemplate, searchCommand.url);
-      const search = rawSearch.trim();
-      const url = fillTemplate(decodeURI(template.href), search);
-      return { key: searchKey, query, search, splitBy, url };
-    }
-
-    splitBy = config.commandPathDelimiter;
-    const [pathKey, path] = splitOnce(query, splitBy);
-
-    // a path with a space in it is words, so e.g. a command without a search
-    // template followed by words is a web search for all of it
-    if (commands.has(pathKey) && !/\s/.test(path)) {
-      const command = commands.get(pathKey);
-      const url = `${new URL(command.url).origin}/${path}`;
-      return { key: pathKey, path, query, splitBy, url };
-    }
-
-    const url = fillTemplate(config.defaultSearchTemplate, query);
-    return { query, search: query, url };
-  }
-
-  /**
-   * a command's own suggestions come first and in full; the rest, its
-   * parent's first, must contain the query.
-   *
-   * @param {ParsedQuery} parsedQuery
-   * @param {Map<string, Command>} commands
-   * @param {AppConfig} config
-   * @returns {string[]}
-   */
-  function collectLocalSuggestions({ query }, commands, config) {
-    const parentKey = query.split(config.commandPathDelimiter)[0];
-
-    const matches = [
-      ...(commands.get(parentKey)?.suggestions ?? []),
-      ...[...commands].flatMap(([key, command]) => [
-        key,
-        ...(command.suggestions ?? []),
-      ]),
-    ].filter((suggestion) => suggestion.includes(query));
-
-    const own = commands.get(query)?.suggestions ?? [];
-    const suggestions = new Set([...own, ...matches]);
-    suggestions.delete(query);
-    return [...suggestions];
-  }
-
-  /**
-   * @param {string} search
-   * @returns {Promise<string[]>}
-   */
-  function fetchDuckDuckGoSuggestions(search) {
-    return new Promise((resolve) => {
-      window.autocompleteCallback = (response) => {
-        resolve(
-          response
-            .map((item) => item.phrase)
-            .filter((phrase) => phrase !== search.toLowerCase())
-        );
-      };
-
-      const script = document.createElement('script');
-      document.head.append(script);
-      script.src = `https://duckduckgo.com/ac/?callback=autocompleteCallback&q=${encodeURIComponent(search)}`;
-
-      const settle = () => {
-        script.remove();
-        resolve([]);
-      };
-
-      script.onload = settle;
-      script.onerror = settle;
-    });
-  }
-
-  /** @type {Map<string, Promise<string>>} */
-  const ICONS = new Map();
-
-  // icons that have arrived, so a re-rendered suggestion shows its icon at
-  // once instead of fading it in again
-  /** @type {Map<string, string>} */
-  const LOADED_ICONS = new Map();
-
-  // a globe for typed urls, drawn here so their hostnames never leave the page
+  // inline globe for typed urls so hostnames stay local
   const WEB_ICON =
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></svg>';
 
-  /**
-   * @param {{ icon?: string, url: string }} target
-   * @returns {string}
-   */
-  function resolveIcon({ icon, url }) {
-    return icon ?? new URL(url).hostname.split('.').at(-2);
-  }
+  const URL_RE = /^(https?:\/\/)?[\w-]+(\.[\w-]+)+\.?(:\d+)?(\/\S*)?$/i;
 
-  /**
-   * @param {string} icon
-   * @returns {Promise<string>}
-   */
-  function loadIcon(icon) {
-    if (!ICONS.has(icon)) {
-      ICONS.set(
-        icon,
-        fetchIcon(icon).then((svg) => {
-          LOADED_ICONS.set(icon, svg);
-          return svg;
-        })
-      );
+  const ALL_SUGGESTIONS = [...COMMANDS].flatMap(([k, c]) => [
+    k,
+    ...(c.suggestions ?? []),
+  ]);
+
+  const ICONS = new Map();
+
+  const $ = (selector) => document.querySelector(selector);
+
+  const el = (tag, props, ...children) => {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children);
+    return node;
+  };
+
+  const fillTemplate = (template, value) =>
+    template.replace(/{}/g, encodeURIComponent(value));
+
+  const splitOnce = (value, delimiter) => {
+    const i = value.indexOf(delimiter);
+
+    return i < 0
+      ? [value]
+      : [value.slice(0, i), value.slice(i + delimiter.length)];
+  };
+
+  const resolveIcon = ({ icon, url }) =>
+    icon ?? new URL(url).hostname.split('.').at(-2);
+
+  const resolveQueryIcon = ({ cmd, search, url }) =>
+    cmd
+      ? resolveIcon(cmd)
+      : search === undefined
+        ? WEB_ICON
+        : resolveIcon({ url });
+
+  function parseQuery(raw) {
+    const query = raw.trim();
+    const urlMatch = query.match(URL_RE);
+
+    if (urlMatch) {
+      return { query, url: urlMatch[1] ? query : `https://${query}` };
     }
 
-    return ICONS.get(icon);
-  }
+    let cmd = COMMANDS.get(query);
+    if (cmd) return { cmd, query, url: cmd.url };
 
-  /**
-   * @param {ParsedQuery} parsedQuery
-   * @param {Map<string, Command>} commands
-   * @returns {string}
-   */
-  function resolveQueryIcon({ key, search, url }, commands) {
-    const command = commands.get(key);
-    if (command) return resolveIcon(command);
-    return search === undefined ? WEB_ICON : resolveIcon({ url });
-  }
-
-  /**
-   * suggestions with the same icon are kept together, in the order each icon
-   * first appears, so the top suggestion stays on top and the lines between
-   * them run unbroken
-   *
-   * @template {{ icon: string }} T
-   * @param {T[]} items
-   * @returns {T[]}
-   */
-  function groupByIcon(items) {
-    return [...Map.groupBy(items, ({ icon }) => icon).values()].flat();
-  }
-
-  /**
-   * @param {string} icon
-   * @returns {Promise<string>}
-   */
-  async function fetchIcon(icon) {
-    if (icon.startsWith('<svg')) return icon;
-    const cacheKey = `logo:${icon}`;
-    const cached = localStorage.getItem(cacheKey);
-    if (cached) return cached;
-
-    const svg = await (URL.canParse(icon) ? fetchSvg(icon) : fetchSlug(icon));
-    if (!svg) throw new Error(`Icon not found: ${icon}`);
-    localStorage.setItem(cacheKey, svg);
-    return svg;
-  }
-
-  /**
-   * @param {string} slug
-   * @returns {Promise<string | null>}
-   */
-  async function fetchSlug(slug) {
-    const logo = await fetchSvg(fillTemplate(CONFIG.logoTemplate, slug));
-    if (logo && isMulticolor(logo)) return logo;
-    const glyph = await fetchSvg(fillTemplate(CONFIG.iconTemplate, slug));
-    return (
-      glyph ?? logo ?? fetchSvg(fillTemplate(CONFIG.fallbackIconTemplate, slug))
+    const [searchKey, rawSearch] = splitOnce(
+      query,
+      CONFIG.commandSearchDelimiter
     );
+
+    cmd = COMMANDS.get(searchKey);
+
+    if (cmd?.searchTemplate) {
+      const search = rawSearch.trim();
+
+      const url = fillTemplate(
+        decodeURI(new URL(cmd.searchTemplate, cmd.url).href),
+        search
+      );
+
+      return { cmd, key: searchKey, query, search, url };
+    }
+
+    const [pathKey, path] = splitOnce(query, CONFIG.commandPathDelimiter);
+    cmd = COMMANDS.get(pathKey);
+
+    if (cmd && !/\s/.test(path)) {
+      return { cmd, query, url: `${new URL(cmd.url).origin}/${path}` };
+    }
+
+    return {
+      query,
+      search: query,
+      url: fillTemplate(CONFIG.defaultSearchTemplate, query),
+    };
   }
 
-  /**
-   * @param {string} url
-   * @returns {Promise<string | null>}
-   */
-  async function fetchSvg(url) {
-    const response = await fetch(url);
-    const svg = await response.text();
-    return response.ok ? svg : null;
+  // own suggestions first, then matching parent and global entries
+  function localSuggestions(query) {
+    const parent = query.split(CONFIG.commandPathDelimiter)[0];
+
+    const pool = [
+      ...(COMMANDS.get(parent)?.suggestions ?? []),
+      ...ALL_SUGGESTIONS,
+    ];
+
+    const set = new Set([
+      ...(COMMANDS.get(query)?.suggestions ?? []),
+      ...pool.filter((s) => s.includes(query)),
+    ]);
+
+    set.delete(query);
+    return [...set];
   }
 
-  /**
-   * @param {string} svg
-   * @returns {boolean}
-   */
-  function isMulticolor(svg) {
-    const paints = svg.matchAll(/(?:fill|stroke|stop-color)[=:]\s*"?([#\w]+)/g);
+  let pendingSearch = null;
+  let suggestionRequest = Promise.resolve([]);
 
-    const colors = [...paints]
-      .map(([, paint]) => paint.toLowerCase())
-      .filter((paint) => !['currentcolor', 'none', 'url'].includes(paint));
+  // ddg shares one jsonp callback, so serialize requests and skip superseded ones
+  function fetchSuggestions(search) {
+    pendingSearch = search;
 
-    return new Set(colors).size > 1;
+    return (suggestionRequest = suggestionRequest.then(() =>
+      search !== pendingSearch
+        ? []
+        : new Promise((resolve) => {
+            const lower = search.toLowerCase();
+
+            window.autocompleteCallback = (res) =>
+              resolve(res.map((x) => x.phrase).filter((p) => p !== lower));
+
+            const settle = () => {
+              script.remove();
+              resolve([]);
+            };
+
+            const script = el('script', {
+              onerror: settle,
+              onload: settle,
+              src: `https://duckduckgo.com/ac/?callback=autocompleteCallback&q=${encodeURIComponent(search)}`,
+            });
+
+            document.head.append(script);
+          })
+    ));
   }
 
-  /**
-   * a brand color too dark or too light to show on both themes is dropped, so
-   * the icon takes the text color instead.
-   *
-   * @param {string} svg
-   * @returns {string | null}
-   */
+  const fetchSvg = (url) =>
+    fetch(url).then(
+      (r) => (r.ok ? r.text() : null),
+      () => null
+    );
+
+  const isMulticolor = (svg) =>
+    new Set(
+      [...svg.matchAll(/(?:fill|stroke|stop-color)[=:]\s*"?([#\w]+)/g)]
+        .map(([, p]) => p.toLowerCase())
+        .filter((p) => !['currentcolor', 'none', 'url'].includes(p))
+    ).size > 1;
+
+  // drop brand colors too dark or light for both themes
   function readBrandColor(svg) {
     const hex = svg.match(/fill="#(\w{6})"/)?.[1];
     if (!hex) return null;
 
-    const [red, green, blue] = hex.match(/\w\w/g).map((channel) => {
-      const value = parseInt(channel, 16) / 255;
-
-      return value <= 0.04045
-        ? value / 12.92
-        : ((value + 0.055) / 1.055) ** 2.4;
+    const [r, g, b] = hex.match(/../g).map((c) => {
+      const v = parseInt(c, 16) / 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
     });
 
-    const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-    return luminance > 0.06 && luminance < 0.6 ? `#${hex}` : null;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return lum > 0.06 && lum < 0.6 ? `#${hex}` : null;
   }
 
-  class CommandIcon extends HTMLElement {
-    static observedAttributes = ['icon'];
-    #icon;
+  async function fetchIcon(icon) {
+    const key = `logo:${icon}`;
+    let svg = localStorage.getItem(key);
+    if (svg) return svg;
 
-    constructor() {
-      super();
-      this.attachShadow({ mode: 'open' });
-      this.shadowRoot.append(TEMPLATES.icon.content.cloneNode(true));
-      this.#icon = this.shadowRoot.querySelector('.icon');
+    if (URL.canParse(icon)) {
+      svg = await fetchSvg(icon);
+    } else {
+      const logo = await fetchSvg(fillTemplate(CONFIG.logoTemplate, icon));
+
+      svg =
+        logo && isMulticolor(logo)
+          ? logo
+          : ((await fetchSvg(fillTemplate(CONFIG.iconTemplate, icon))) ??
+            logo ??
+            (await fetchSvg(fillTemplate(CONFIG.fallbackIconTemplate, icon))));
     }
 
-    async attributeChangedCallback(attribute, previousIcon, icon) {
-      if (icon === previousIcon) return;
-
-      if (!LOADED_ICONS.has(icon)) {
-        this.#icon.classList.remove('loaded');
-        await loadIcon(icon).catch(() => null);
-        if (this.getAttribute('icon') !== icon) return;
-      }
-
-      const svg = LOADED_ICONS.get(icon);
-      this.toggleAttribute('missing', !svg);
-      if (!svg) return;
-
-      const dataUrl = `data:image/svg+xml,${encodeURIComponent(svg)}`;
-      this.#icon.style.setProperty('--icon', `url("${dataUrl}")`);
-      this.#icon.style.setProperty('--icon-color', readBrandColor(svg));
-      this.#icon.classList.toggle('multicolor', isMulticolor(svg));
-      this.#icon.classList.add('loaded');
-    }
+    if (svg) localStorage.setItem(key, svg);
+    return svg ?? '';
   }
 
-  class CommandList extends HTMLElement {
-    constructor() {
-      super();
-      this.attachShadow({ mode: 'open' });
-      const componentFragment = TEMPLATES.commands.content.cloneNode(true);
-      const commands = componentFragment.querySelector('.commands');
+  // cache resolved strings directly so re-rendered icons don't fade in again
+  async function setIcon(node, icon) {
+    if (node.dataset.icon === icon) return;
+    node.dataset.icon = icon;
+    let svg = icon.startsWith('<svg') ? icon : ICONS.get(icon);
 
-      for (const [key, command] of COMMANDS) {
-        const { name, url } = command;
-        if (!name) continue;
-
-        const commandFragment = TEMPLATES.command.content.cloneNode(true);
-        const link = commandFragment.querySelector('.command');
-        link.href = url;
-        if (CONFIG.openLinksInNewTab) link.target = '_blank';
-        const icon = commandFragment.querySelector('.icon');
-        icon.setAttribute('icon', resolveIcon(command));
-        icon.textContent = name[0];
-        commandFragment.querySelector('.key').textContent = key;
-        commandFragment.querySelector('.name').textContent = name;
-        commands.append(commandFragment);
-      }
-
-      this.shadowRoot.append(componentFragment);
+    if (typeof svg !== 'string') {
+      node.classList.remove('loaded', 'multicolor');
+      svg ??= fetchIcon(icon).then((s) => (ICONS.set(icon, s), s));
+      ICONS.set(icon, svg);
+      svg = await svg;
+      if (node.dataset.icon !== icon) return;
     }
+
+    node.toggleAttribute('missing', !svg);
+    if (!svg) return node.classList.remove('loaded', 'multicolor');
+
+    node.style.setProperty(
+      '--icon',
+      `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
+    );
+
+    node.style.setProperty('--icon-color', readBrandColor(svg));
+    node.classList.toggle('multicolor', isMulticolor(svg));
+    node.classList.add('loaded');
   }
 
-  class SearchOverlay extends HTMLElement {
-    #dialog;
-    #input;
-    #reveal;
-    #suggestions;
-    #targetIcon;
-    #targetLabel;
-    #lastSuggestions = [];
-    #shownSuggestions = [];
-    #selectedIndex = -1;
-    #typed = '';
-    #pendingSearch = null;
-    #suggestionRequest = Promise.resolve([]);
-    #closeController = null;
-    #documentController = null;
+  const commandsEl = $('.commands');
 
-    constructor() {
-      super();
-      this.attachShadow({ mode: 'open' });
-      const componentFragment = TEMPLATES.search.content.cloneNode(true);
-      const form = componentFragment.querySelector('.form');
-      form.style.setProperty('--suggestion-limit', CONFIG.suggestionLimit);
-      this.#dialog = componentFragment.querySelector('.dialog');
-      this.#input = componentFragment.querySelector('.input');
-      this.#reveal = componentFragment.querySelector('.reveal');
-      this.#suggestions = componentFragment.querySelector('.suggestions');
-      this.#targetIcon = componentFragment.querySelector('.target-icon');
-      this.#targetLabel = componentFragment.querySelector('.target-label');
-      form.addEventListener('submit', this.#onSubmit);
-      this.#input.addEventListener('input', this.#onInput);
-      this.#suggestions.addEventListener('click', this.#onSuggestionClick);
-      this.#suggestions.addEventListener('pointerleave', this.#renderTarget);
-      this.#suggestions.addEventListener('pointermove', this.#onPointerMove);
-      this.shadowRoot.append(componentFragment);
-    }
+  for (const [key, cmd] of COMMANDS) {
+    if (!cmd.name) continue;
+    const icon = el('span', { className: 'icon' });
+    icon.dataset.fallback = cmd.name[0];
+    setIcon(icon, resolveIcon(cmd));
 
-    connectedCallback() {
-      if (this.#documentController) return;
+    commandsEl.append(
+      el(
+        'li',
+        {},
+        el(
+          'a',
+          {
+            href: cmd.url,
+            rel: 'noopener noreferrer',
+            ...(CONFIG.openLinksInNewTab && { target: '_blank' }),
+          },
+          el(
+            'span',
+            { ariaHidden: 'true', className: 'glyph' },
+            icon,
+            el('span', { className: 'key' }, key)
+          ),
+          cmd.name
+        )
+      )
+    );
+  }
 
-      this.#documentController = new AbortController();
-      const { signal } = this.#documentController;
-      document.addEventListener('click', this.#onClick, { signal });
-      document.addEventListener('keydown', this.#onKeydown, { signal });
-      document.addEventListener('paste', this.#onPaste, { signal });
-    }
+  const dialog = $('dialog');
+  const form = $('form');
+  const input = $('input');
+  const reveal = $('.reveal');
+  const suggestionsEl = $('.suggestions');
+  const [targetIcon, targetLabel] = $('.target').children;
+  const canHover = matchMedia('(hover: hover)');
 
-    disconnectedCallback() {
-      this.#documentController?.abort();
-      this.#documentController = null;
-      this.#cancelPendingClose();
-    }
+  form.style.setProperty('--suggestion-limit', CONFIG.suggestionLimit);
 
-    #cancelPendingClose() {
-      this.#closeController?.abort();
-      this.#closeController = null;
-    }
+  let lastSuggestions = [];
+  let shownSuggestions = [];
+  let selectedIndex = -1;
+  let typed = '';
 
-    #reset() {
-      this.#input.value = '';
-      this.#typed = '';
-      this.#selectedIndex = -1;
-      this.#input.blur();
-      this.#suggestions.innerHTML = '';
-      this.#shownSuggestions = [];
-      this.#lastSuggestions = [];
-    }
+  const fit = () => (reveal.style.height = `${suggestionsEl.offsetHeight}px`);
+  const iconFor = (query) => resolveQueryIcon(parseQuery(query));
 
-    #prepareOpen() {
-      this.#cancelPendingClose();
-      // closing leaves the height as it was, so nothing moves as it fades out
-      this.#fitSuggestions();
-      this.#dialog.show();
-      this.#input.focus();
-    }
+  function open(show) {
+    fit();
+    dialog.show();
+    input.focus();
 
-    #open() {
-      this.#prepareOpen();
-      requestAnimationFrame(() => this.#dialog.classList.add('visible'));
-    }
+    // close before paint if no character was produced (e.g. Shift, Ctrl, Alt)
+    requestAnimationFrame(() =>
+      show || input.value ? dialog.classList.add('visible') : close(true)
+    );
+  }
 
-    #close() {
-      this.#cancelPendingClose();
-      this.#closeController = new AbortController();
-      this.#dialog.classList.remove('visible');
-      this.#reset();
+  function close(immediate) {
+    dialog.classList.remove('visible');
+    input.value = typed = '';
+    selectedIndex = -1;
+    input.blur();
+    suggestionsEl.innerHTML = '';
+    shownSuggestions = [];
+    lastSuggestions = [];
+    if (immediate) dialog.close();
+  }
 
-      this.#dialog.addEventListener(
-        'transitionend',
-        () => {
-          if (!this.#dialog.classList.contains('visible')) {
-            this.#dialog.close();
+  function execute(query) {
+    const target = CONFIG.openLinksInNewTab ? '_blank' : '_self';
+    window.open(parseQuery(query).url, target, 'noopener noreferrer');
+    close();
+  }
+
+  function setPointing(pointing) {
+    suggestionsEl.classList.toggle('pointing', pointing);
+    renderTarget();
+  }
+
+  function renderSelection() {
+    [...suggestionsEl.querySelectorAll('button')].forEach((b, i) =>
+      b.classList.toggle('selected', i === selectedIndex)
+    );
+  }
+
+  // -1 represents what was typed, so cycling wraps back through it
+  function moveSelection(step) {
+    const stops = shownSuggestions.length + 1;
+    if (stops === 1) return;
+    selectedIndex = ((selectedIndex + 1 + step + stops) % stops) - 1;
+    input.value = shownSuggestions[selectedIndex] ?? typed;
+    input.focus();
+    renderSelection();
+    renderTarget();
+  }
+
+  function renderTarget() {
+    const hovered = suggestionsEl.querySelector('.pointing button:hover');
+    const parsed = parseQuery(hovered?.dataset.suggestion ?? input.value);
+    setIcon(targetIcon, resolveQueryIcon(parsed));
+
+    targetLabel.textContent =
+      parsed.cmd?.name ??
+      (URL.canParse(parsed.url) ? new URL(parsed.url).hostname : '');
+  }
+
+  function renderSuggestions(suggestions, query) {
+    const selected = selectedIndex < 0 ? null : input.value;
+
+    // group by icon in first-seen order so continuation lines stay unbroken
+    const groups = Map.groupBy(suggestions, iconFor);
+    shownSuggestions = [...groups.values()].flat();
+    const lowerQuery = query.toLowerCase();
+    let iconAbove = iconFor(typed);
+
+    suggestionsEl.replaceChildren(
+      ...[...groups].flatMap(([icon, items]) =>
+        items.map((suggestion) => {
+          const continued = icon === iconAbove;
+          iconAbove = icon;
+          const glyph = el('span', { ariaHidden: 'true', className: 'glyph' });
+
+          if (!continued) {
+            const iconEl = el('span', { className: 'icon' });
+            setIcon(iconEl, icon);
+            glyph.append(iconEl);
           }
 
-          this.#closeController = null;
-        },
-        { once: true, signal: this.#closeController.signal }
-      );
-    }
+          const i = suggestion.toLowerCase().indexOf(lowerQuery);
 
-    #hideImmediately() {
-      this.#cancelPendingClose();
-      this.#reset();
-      this.#dialog.close();
-    }
+          const text =
+            i < 0
+              ? [suggestion]
+              : [
+                  suggestion.slice(0, i),
+                  el(
+                    'span',
+                    { className: 'match' },
+                    suggestion.slice(i, i + query.length)
+                  ),
+                  suggestion.slice(i + query.length),
+                ];
 
-    #execute(query) {
-      const target = CONFIG.openLinksInNewTab ? '_blank' : '_self';
-      const parsedQuery = parseQuery(query, COMMANDS, CONFIG);
-      window.open(parsedQuery.url, target, 'noopener noreferrer');
-      this.#close();
-    }
-
-    #setPointing(pointing) {
-      this.#suggestions.classList.toggle('pointing', pointing);
-      this.#renderTarget();
-    }
-
-    // duckduckgo answers every request through the same callback, so requests
-    // run one at a time and a search that has been superseded is skipped
-    #fetchSuggestions(search) {
-      this.#pendingSearch = search;
-
-      this.#suggestionRequest = this.#suggestionRequest.then(() =>
-        search === this.#pendingSearch ? fetchDuckDuckGoSuggestions(search) : []
-      );
-
-      return this.#suggestionRequest;
-    }
-
-    // each step puts a suggestion in the input, leaving the list as it is.
-    // what was typed is a stop of its own (-1) between the last suggestion
-    // and the first, so cycling round comes back to it
-    #moveSelection(step) {
-      const stops = this.#shownSuggestions.length + 1;
-      if (stops === 1) return;
-      const stop = (this.#selectedIndex + 1 + step + stops) % stops;
-      this.#selectedIndex = stop - 1;
-      this.#input.value = this.#shownSuggestions[stop - 1] ?? this.#typed;
-      this.#input.focus();
-      this.#renderSelection();
-      this.#renderTarget();
-    }
-
-    #renderSelection() {
-      const buttons = this.#suggestions.querySelectorAll('.suggestion');
-
-      for (const [index, button] of buttons.entries()) {
-        button.classList.toggle('selected', index === this.#selectedIndex);
-      }
-    }
-
-    #onClick = (event) => {
-      const path = event.composedPath();
-
-      if (!this.#dialog.classList.contains('visible')) {
-        const isTouch = !matchMedia('(hover: hover)').matches;
-        const onLink = path.some(
-          (element) => element instanceof HTMLAnchorElement
-        );
-        if (isTouch && !onLink) this.#open();
-        return;
-      }
-
-      if (!path.includes(this.#input) && !path.includes(this.#suggestions)) {
-        this.#close();
-      }
-    };
-
-    #onInput = async () => {
-      this.#typed = this.#input.value;
-      this.#selectedIndex = -1;
-      const parsedQuery = parseQuery(this.#typed, COMMANDS, CONFIG);
-      this.#renderTarget();
-
-      if (!parsedQuery.query) {
-        // closing on a touch screen would dismiss the keyboard mid-edit
-        if (matchMedia('(hover: hover)').matches) this.#close();
-        else this.#renderSuggestions([], parsedQuery.query);
-        return;
-      }
-
-      const isSearch = parsedQuery.search?.length > 1;
-      let suggestions = collectLocalSuggestions(parsedQuery, COMMANDS, CONFIG);
-
-      // duckduckgo suggests in lowercase, and often suggests what was typed,
-      // which would only repeat it
-      const typed = parsedQuery.query.toLowerCase();
-      const isTyped = (suggestion) => suggestion.toLowerCase() === typed;
-
-      const suggestionsWithStale = [
-        ...suggestions,
-        ...this.#lastSuggestions.filter(
-          (suggestion) =>
-            suggestion.toLowerCase().includes(typed) && !isTyped(suggestion)
-        ),
-      ].slice(0, CONFIG.suggestionLimit);
-
-      if (suggestionsWithStale.length || !isSearch) {
-        this.#renderSuggestions(suggestionsWithStale, parsedQuery.query);
-      }
-
-      if (isSearch) {
-        const results = await this.#fetchSuggestions(parsedQuery.search);
-        const currentQuery = parseQuery(this.#typed, COMMANDS, CONFIG);
-        if (currentQuery.query !== parsedQuery.query) return;
-
-        const duckDuckGoSuggestions = parsedQuery.splitBy
-          ? results.map(
-              (search) => `${parsedQuery.key}${parsedQuery.splitBy}${search}`
-            )
-          : results;
-
-        this.#lastSuggestions = duckDuckGoSuggestions;
-
-        suggestions = [
-          ...suggestions,
-          ...duckDuckGoSuggestions.filter((suggestion) => !isTyped(suggestion)),
-        ].slice(0, CONFIG.suggestionLimit);
-
-        this.#renderSuggestions(suggestions, parsedQuery.query);
-      }
-    };
-
-    #onPaste = (event) => {
-      if (this.#dialog.classList.contains('visible')) return;
-      const text = event.clipboardData?.getData('text');
-      if (!text) return;
-      event.preventDefault();
-      this.#open();
-      this.#input.value = text;
-      this.#onInput();
-    };
-
-    #onKeydown = (event) => {
-      this.#setPointing(false);
-
-      if (!this.#dialog.classList.contains('visible')) {
-        if (event.key === 'Escape') {
-          if (this.#dialog.open) {
-            this.#hideImmediately();
-          }
-
-          return;
-        }
-
-        this.#prepareOpen();
-
-        requestAnimationFrame(() => {
-          // close the search dialog before the next repaint if a character is
-          // not produced (e.g. if you type shift, control, alt etc.)
-          if (!this.#input.value) {
-            this.#hideImmediately();
-          } else {
-            this.#dialog.classList.add('visible');
-          }
-        });
-
-        return;
-      }
-
-      if (event.key === 'Escape') {
-        this.#close();
-        return;
-      }
-
-      const { altKey, ctrlKey, key, metaKey, shiftKey } = event;
-      const alt = altKey ? 'alt-' : '';
-      const ctrl = ctrlKey ? 'ctrl-' : '';
-      const meta = metaKey ? 'meta-' : '';
-      const shift = shiftKey ? 'shift-' : '';
-      const modifierPrefixedKey = `${alt}${ctrl}${meta}${shift}${key}`;
-
-      if (/^(ArrowDown|ctrl-n|Tab)$/.test(modifierPrefixedKey)) {
-        event.preventDefault();
-        this.#moveSelection(1);
-        return;
-      }
-
-      if (/^(ArrowUp|ctrl-p|shift-Tab)$/.test(modifierPrefixedKey)) {
-        event.preventDefault();
-        this.#moveSelection(-1);
-        return;
-      }
-
-      if (key === 'Tab') {
-        event.preventDefault();
-        return;
-      }
-
-      const isTyping = key.length === 1 || key === 'Backspace';
-      if (isTyping && !ctrlKey && !metaKey) this.#input.focus();
-    };
-
-    #onPointerMove = () => {
-      this.#setPointing(true);
-    };
-
-    #onSubmit = () => {
-      this.#execute(this.#input.value);
-    };
-
-    #onSuggestionClick = (event) => {
-      const button = event.target.closest('.suggestion');
-      if (!button) return;
-      this.#execute(button.dataset.suggestion);
-    };
-
-    #renderTarget = () => {
-      const hovered = this.#suggestions.querySelector(
-        '.pointing .suggestion:hover'
-      );
-
-      const parsedQuery = parseQuery(
-        hovered?.dataset.suggestion ?? this.#input.value,
-        COMMANDS,
-        CONFIG
-      );
-
-      const { key, url } = parsedQuery;
-      const command = COMMANDS.get(key);
-      const icon = resolveQueryIcon(parsedQuery, COMMANDS);
-      this.#targetIcon.setAttribute('icon', icon);
-
-      this.#targetLabel.textContent =
-        command?.name ?? (URL.canParse(url) ? new URL(url).hostname : '');
-    };
-
-    #iconFor(query) {
-      return resolveQueryIcon(parseQuery(query, COMMANDS, CONFIG), COMMANDS);
-    }
-
-    #renderSuggestions(suggestions, query) {
-      const selectedSuggestion =
-        this.#selectedIndex === -1 ? undefined : this.#input.value;
-
-      const rows = groupByIcon(
-        suggestions.map((suggestion) => ({
-          icon: this.#iconFor(suggestion),
-          suggestion,
-        }))
-      );
-
-      this.#suggestions.innerHTML = '';
-      this.#shownSuggestions = rows.map(({ suggestion }) => suggestion);
-      const pattern = new RegExp(escapeRegexCharacters(query), 'i');
-
-      // a suggestion with the same icon as the one just above it trades its
-      // icon for a line running down from that one. the first looks to the
-      // target for what was typed, not for a highlighted suggestion, so
-      // moving through the list leaves the lines be
-      let iconAbove = this.#iconFor(this.#typed);
-
-      for (const { icon, suggestion } of rows) {
-        const suggestionFragment = TEMPLATES.suggestion.content.cloneNode(true);
-        const button = suggestionFragment.querySelector('.suggestion');
-        button.dataset.suggestion = suggestion;
-        const text = suggestionFragment.querySelector('.suggestion-text');
-        const matched = suggestion.match(pattern);
-        button.classList.toggle('continued', icon === iconAbove);
-        iconAbove = icon;
-
-        suggestionFragment
-          .querySelector('.suggestion-icon')
-          .setAttribute('icon', icon);
-
-        if (matched) {
-          const matchFragment = TEMPLATES.match.content.cloneNode(true);
-          const match = matchFragment.querySelector('.match');
-          const beforeMatch = suggestion.slice(0, matched.index);
-
-          const afterMatch = suggestion.slice(
-            matched.index + matched[0].length
+          const button = el(
+            'button',
+            { className: continued ? 'continued' : '', type: 'button' },
+            glyph,
+            el('span', { className: 'text' }, ...text)
           );
 
-          match.textContent = matched[0];
-          match.insertAdjacentText('beforebegin', beforeMatch);
-          match.insertAdjacentText('afterend', afterMatch);
-          text.append(matchFragment);
-        } else {
-          text.textContent = suggestion;
-        }
+          button.dataset.suggestion = suggestion;
+          return el('li', {}, button);
+        })
+      )
+    );
 
-        this.#suggestions.append(suggestionFragment);
+    fit();
+
+    if (selected !== null) {
+      selectedIndex = shownSuggestions.indexOf(selected);
+
+      if (selectedIndex < 0) {
+        input.value = typed;
+        renderTarget();
       }
-
-      this.#fitSuggestions();
-
-      if (selectedSuggestion !== undefined) {
-        this.#selectedIndex =
-          this.#shownSuggestions.indexOf(selectedSuggestion);
-
-        if (this.#selectedIndex === -1) {
-          this.#input.value = this.#typed;
-          this.#renderTarget();
-        }
-      }
-
-      this.#renderSelection();
     }
 
-    // the list's height is set explicitly so that it can transition as
-    // suggestions come and go
-    #fitSuggestions() {
-      this.#reveal.style.height = `${this.#suggestions.offsetHeight}px`;
-    }
+    renderSelection();
   }
 
-  customElements.define('icon-component', CommandIcon);
-  customElements.define('commands-component', CommandList);
-  customElements.define('search-component', SearchOverlay);
+  async function onInput() {
+    typed = input.value;
+    selectedIndex = -1;
+    const { key, query, search } = parseQuery(typed);
+    renderTarget();
+
+    if (!query) {
+      // keep dialog open on touch so clearing doesn't dismiss the keyboard
+      return canHover.matches ? close() : renderSuggestions([], query);
+    }
+
+    const isSearch = search?.length > 1;
+    const local = localSuggestions(query);
+    const lower = query.toLowerCase();
+
+    const render = (extra) =>
+      renderSuggestions(
+        [...local, ...extra].slice(0, CONFIG.suggestionLimit),
+        query
+      );
+
+    const stale = lastSuggestions.filter(
+      (s) => s.toLowerCase().includes(lower) && s.toLowerCase() !== lower
+    );
+
+    if (local.length || stale.length || !isSearch) render(stale);
+    if (!isSearch) return;
+    const results = await fetchSuggestions(search);
+    if (typed.trim() !== query) return;
+
+    lastSuggestions = key
+      ? results.map((s) => `${key}${CONFIG.commandSearchDelimiter}${s}`)
+      : results;
+
+    render(lastSuggestions.filter((s) => s.toLowerCase() !== lower));
+  }
+
+  form.addEventListener('submit', () => execute(input.value));
+  input.addEventListener('input', onInput);
+
+  dialog.addEventListener('transitionend', (e) => {
+    if (e.target === dialog && !dialog.classList.contains('visible')) {
+      dialog.close();
+    }
+  });
+
+  suggestionsEl.addEventListener('pointerleave', renderTarget);
+  suggestionsEl.addEventListener('pointermove', () => setPointing(true));
+
+  suggestionsEl.addEventListener('click', (e) => {
+    const button = e.target.closest('button');
+    if (button) execute(button.dataset.suggestion);
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!dialog.classList.contains('visible')) {
+      if (!canHover.matches && !e.target.closest('a')) open(true);
+    } else if (!input.contains(e.target) && !suggestionsEl.contains(e.target)) {
+      close();
+    }
+  });
+
+  document.addEventListener('paste', (e) => {
+    if (dialog.classList.contains('visible')) return;
+    const text = e.clipboardData?.getData('text');
+    if (!text) return;
+    e.preventDefault();
+    open(true);
+    input.value = text;
+    onInput();
+  });
+
+  document.addEventListener('keydown', (e) => {
+    setPointing(false);
+
+    if (!dialog.classList.contains('visible')) {
+      if (e.key === 'Escape') {
+        if (dialog.open) close(true);
+      } else {
+        open();
+      }
+
+      return;
+    }
+
+    if (e.key === 'Escape') return close();
+    const combo = `${e.altKey ? 'a' : ''}${e.ctrlKey ? 'c' : ''}${e.metaKey ? 'm' : ''}${e.shiftKey ? 's' : ''}-${e.key}`;
+
+    const step = /^-(ArrowDown|Tab)$|^c-n$/.test(combo)
+      ? 1
+      : /^-ArrowUp$|^c-p$|^s-Tab$/.test(combo)
+        ? -1
+        : 0;
+
+    if (step || e.key === 'Tab') {
+      e.preventDefault();
+      if (step) moveSelection(step);
+    } else if (
+      (e.key.length === 1 || e.key === 'Backspace') &&
+      !e.ctrlKey &&
+      !e.metaKey
+    ) {
+      input.focus();
+    }
+  });
 </script>
 
-<template id="icon-template">
-  <style>
-    :host {
-      display: block;
-      flex: none;
-      height: 1.25rem;
-      transition: opacity var(--transition-speed);
-      width: 1.25rem;
-    }
-
-    .icon {
-      box-sizing: border-box;
-      color: var(--color-text);
-      display: grid;
-      font-weight: bold;
-      height: 100%;
-      opacity: 0;
-      padding: 1px;
-      place-items: center;
-      text-transform: uppercase;
-      transition: opacity var(--transition-speed);
-    }
-
-    .loaded,
-    :host([missing]) .icon {
-      opacity: 1;
-    }
-
-    .loaded {
-      background-color: var(--icon-color, currentColor);
-      mask: var(--icon) center / contain no-repeat content-box;
-    }
-
-    .multicolor {
-      background: var(--icon) center / contain no-repeat content-box;
-      mask: none;
-    }
-
-    :host(:not([missing])) slot {
-      display: none;
-    }
-  </style>
-  <div class="icon"><slot></slot></div>
-</template>
-
-<template id="commands-template">
-  <style>
-    nav {
-      align-items: center;
-      box-sizing: border-box;
-      display: flex;
-      justify-content: center;
-      min-height: 100dvh;
-      padding: 3rem 1rem;
-    }
-
-    .commands {
-      display: grid;
-      list-style: none;
-      margin: 0;
-      padding: 0;
-    }
-
-    .command {
-      align-items: center;
-      color: var(--color-text);
-      display: flex;
-      gap: 0.85rem;
-      outline: 0;
-      padding: 0.6rem 1.5rem;
-      text-decoration: none;
-      transition: color var(--transition-speed);
-      white-space: nowrap;
-    }
-
-    .glyph {
-      display: grid;
-      flex: none;
-      place-items: center;
-    }
-
-    .icon,
-    .key {
-      grid-area: 1 / 1;
-    }
-
-    .key {
-      opacity: 0;
-      transition: opacity var(--transition-speed);
-    }
-
-    .command:focus-visible {
-      .icon {
-        opacity: 0;
-      }
-
-      .key {
-        opacity: 1;
-      }
-    }
-
-    @media (hover: hover) {
-      .commands:has(.command:hover) .command:not(:hover) {
-        color: var(--color-text-faint);
-
-        .icon {
-          opacity: 0.55;
-        }
-      }
-
-      .command:hover {
-        .icon {
-          opacity: 0;
-        }
-
-        .key {
-          opacity: 1;
-        }
-      }
-    }
-
-    @media (min-width: 400px) {
-      .commands {
-        grid-template-columns: repeat(2, auto);
-      }
-    }
-
-    @media (min-width: 720px) {
-      .commands {
-        grid-template-columns: repeat(4, auto);
-      }
-    }
-
-    @media (min-width: 1200px) {
-      .commands {
-        grid-template-columns: repeat(6, auto);
-      }
-    }
-  </style>
-  <nav>
-    <menu class="commands"></menu>
-  </nav>
-</template>
-
-<template id="command-template">
-  <li>
-    <a class="command" rel="noopener noreferrer">
-      <span class="glyph" aria-hidden="true">
-        <icon-component class="icon"></icon-component>
-        <span class="key"></span>
-      </span>
-      <span class="name"></span>
-    </a>
-  </li>
-</template>
-
-<template id="search-template">
-  <style>
-    input,
-    button {
-      appearance: none;
-      background: transparent;
-      border: 0;
-      display: block;
-      font-family: var(--font-family);
-      outline: 0;
-    }
-
-    .dialog {
-      background: var(--color-background);
-      border: none;
-      height: 100%;
-      left: 0;
-      opacity: 0;
-      padding: 0;
-      top: 0;
-      transform: translateY(10px);
-      transition:
-        opacity var(--transition-speed),
-        transform var(--transition-speed);
-      width: 100%;
-    }
-
-    .dialog.visible {
-      opacity: 1;
-      transform: translateY(0);
-    }
-
-    /* --inset puts the label, input and suggestion text on one left edge.
-       minmax(0, 1fr) keeps a long suggestion from widening the column, so it
-       is cut off with an ellipsis instead */
-    .form {
-      --input-height: 2.5rem;
-      --inset: 0.75rem;
-      --label-height: 2.4rem;
-      --list-gap: 1rem;
-      --suggestion-height: 2.4rem;
-      align-content: start;
-      box-sizing: border-box;
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-      height: 100%;
-      padding: 3rem 1rem 0;
-      width: 100%;
-    }
-
-    .target {
-      align-items: center;
-      color: var(--color-text-subtle);
-      display: flex;
-      gap: 0.6rem;
-      height: calc(var(--label-height) - 1rem);
-      margin: 0 0 1rem;
-      padding: 0 var(--inset);
-    }
-
-    .target-icon[missing] {
-      display: none;
-    }
-
-    .sr-only {
-      clip: rect(0 0 0 0);
-      clip-path: inset(50%);
-      height: 1px;
-      overflow: hidden;
-      position: absolute;
-      white-space: nowrap;
-      width: 1px;
-    }
-
-    .input {
-      box-sizing: border-box;
-      color: var(--color-text);
-      font-size: 2rem;
-      font-weight: bold;
-      height: var(--input-height);
-      line-height: 1.25;
-      padding: 0 var(--inset);
-      width: 100%;
-    }
-
-    .reveal {
-      height: 0;
-      overflow: clip;
-      transition: height var(--transition-speed);
-    }
-
-    .suggestions {
-      list-style: none;
-      margin: 0;
-      padding: var(--list-gap) 0 0;
-    }
-
-    .suggestions:empty {
-      padding: 0;
-    }
-
-    .suggestion {
-      align-items: center;
-      border-radius: 0.6rem;
-      color: var(--color-text);
-      cursor: pointer;
-      display: flex;
-      font-size: 1rem;
-      gap: 0.6rem;
-      height: var(--suggestion-height);
-      line-height: 1.4;
-      padding: 0 var(--inset);
-      text-align: left;
-      transition: background-color var(--transition-speed);
-      width: 100%;
-    }
-
-    /* a continued suggestion's line sits where its icon would, under the
-       icon above. it reaches the edges of the suggestion where a neighbor
-       continues it, so a run of suggestions reads as one line */
-    .suggestion-glyph {
-      align-self: stretch;
-      display: grid;
-      flex: none;
-      place-items: center;
-      position: relative;
-      width: 1.25rem;
-    }
-
-    /* opaque, so where neighbors overlap to hide the seam it stays even */
-    .suggestion-glyph::before {
-      background-color: color-mix(
-        in srgb,
-        var(--color-text) 25%,
-        var(--color-background)
-      );
-      bottom: 0.5rem;
-      content: '';
-      left: calc(50% - 0.5px);
-      opacity: 0;
-      position: absolute;
-      top: 0.5rem;
-      transition: opacity var(--transition-speed);
-      width: 1px;
-    }
-
-    .continued .suggestion-glyph::before {
-      opacity: 1;
-    }
-
-    .continued .suggestion-icon {
-      opacity: 0;
-    }
-
-    li:has(> .continued) + li > .continued .suggestion-glyph::before {
-      top: -1px;
-    }
-
-    li:has(+ li > .continued) > .continued .suggestion-glyph::before {
-      bottom: -1px;
-    }
-
-    .suggestion-text {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .match {
-      color: var(--color-text-subtle);
-    }
-
-    .suggestions.pointing .suggestion:hover,
-    .suggestions:not(.pointing:has(.suggestion:hover)) .suggestion.selected {
-      background-color: var(--color-highlight);
-    }
-
-    @media (min-width: 700px) and (hover: hover) {
-      /* the input sits on the golden section, raised if need be so a full
-         list still fits, and the column starts --offset left of center so
-         text of a typical length reads as centered. both are fixed, so the
-         label and input stay put as suggestions come and go */
-      .form {
-        --head: calc(var(--label-height) + var(--input-height));
-        --list: calc(
-          var(--list-gap) + var(--suggestion-limit) * var(--suggestion-height)
-        );
-        --offset: 10rem;
-        grid-template-columns: minmax(0, 36rem);
-        padding: clamp(
-            2rem,
-            38.2dvh - var(--label-height) - var(--input-height) / 2,
-            100dvh - 2rem - var(--head) - var(--list)
-          )
-          1rem 2rem max(1rem, 50% - var(--offset) - var(--inset));
-      }
-
-      /* the highlight spans the longest suggestion, not the whole column */
-      .suggestions {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        max-width: 100%;
-        width: fit-content;
-      }
-    }
-  </style>
-  <dialog class="dialog" aria-label="Search">
-    <form autocomplete="off" class="form" method="dialog" spellcheck="false">
-      <p class="target">
-        <icon-component class="target-icon"></icon-component>
-        <span class="target-label"></span>
-      </p>
-      <label for="search-input" class="sr-only">Search</label>
-      <input class="input" id="search-input" type="text" />
-      <div class="reveal">
-        <menu class="suggestions"></menu>
-      </div>
-    </form>
-  </dialog>
-</template>
-
-<template id="suggestion-template">
-  <li>
-    <button class="suggestion" type="button">
-      <span class="suggestion-glyph" aria-hidden="true">
-        <icon-component class="suggestion-icon"></icon-component>
-      </span>
-      <span class="suggestion-text"></span>
-    </button>
-  </li>
-</template>
-
-<template id="match-template">
-  <span class="match"></span>
-</template>
-
 <style>
+  * {
+    box-sizing: border-box;
+  }
+
   html {
     background-color: var(--color-background);
+    color: var(--color-text);
     font-family: var(--font-family);
     font-size: var(--font-size);
     -webkit-font-smoothing: antialiased;
@@ -1313,7 +585,285 @@
   body {
     margin: 0;
   }
+
+  menu {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  input,
+  button {
+    appearance: none;
+    background: none;
+    border: 0;
+    color: inherit;
+    font: inherit;
+    outline: 0;
+  }
+
+  .icon {
+    color: var(--color-text);
+    display: grid;
+    flex: none;
+    font-weight: bold;
+    height: 1.25rem;
+    opacity: 0;
+    padding: 1px;
+    place-items: center;
+    text-transform: uppercase;
+    transition: opacity var(--transition-speed);
+    width: 1.25rem;
+  }
+
+  .icon:is(.loaded, [missing]) {
+    opacity: 1;
+  }
+
+  .icon.loaded {
+    background-color: var(--icon-color, currentColor);
+    mask: var(--icon) center / contain no-repeat content-box;
+  }
+
+  .icon.multicolor {
+    background: var(--icon) center / contain no-repeat content-box;
+    mask: none;
+  }
+
+  .icon[missing]::before {
+    content: attr(data-fallback);
+  }
+
+  nav {
+    display: grid;
+    min-height: 100dvh;
+    padding: 3rem 1rem;
+    place-items: center;
+  }
+
+  .commands {
+    display: grid;
+  }
+
+  .commands a {
+    align-items: center;
+    color: inherit;
+    display: flex;
+    gap: 0.85rem;
+    outline: 0;
+    padding: 0.6rem 1.5rem;
+    text-decoration: none;
+    transition: opacity var(--transition-speed);
+    white-space: nowrap;
+  }
+
+  .glyph {
+    display: grid;
+    flex: none;
+    place-items: center;
+  }
+
+  .commands .glyph > * {
+    grid-area: 1 / 1;
+  }
+
+  .key {
+    opacity: 0;
+    transition: opacity var(--transition-speed);
+  }
+
+  .commands a:focus-visible .icon {
+    opacity: 0;
+  }
+
+  .commands a:focus-visible .key {
+    opacity: 1;
+  }
+
+  @media (hover: hover) {
+    .commands:has(a:hover) a:not(:hover) {
+      opacity: 0.55;
+    }
+
+    .commands a:hover .icon {
+      opacity: 0;
+    }
+
+    .commands a:hover .key {
+      opacity: 1;
+    }
+  }
+
+  @media (min-width: 400px) {
+    .commands {
+      grid-template-columns: repeat(2, auto);
+    }
+  }
+
+  @media (min-width: 720px) {
+    .commands {
+      grid-template-columns: repeat(4, auto);
+    }
+  }
+
+  @media (min-width: 1200px) {
+    .commands {
+      grid-template-columns: repeat(6, auto);
+    }
+  }
+
+  dialog {
+    background: var(--color-background);
+    border: 0;
+    color: inherit;
+    height: 100%;
+    inset: 0;
+    opacity: 0;
+    padding: 0;
+    transform: translateY(10px);
+    transition:
+      opacity var(--transition-speed),
+      transform var(--transition-speed);
+    width: 100%;
+  }
+
+  dialog.visible {
+    opacity: 1;
+    transform: none;
+  }
+
+  /* --inset aligns label, input, and suggestions; minmax(0, 1fr) enables ellipsis */
+  form {
+    --input-height: 2.5rem;
+    --inset: 0.75rem;
+    --label-height: 2.4rem;
+    --list-gap: 1rem;
+    --suggestion-height: 2.4rem;
+    align-content: start;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 3rem 1rem 0;
+  }
+
+  .target,
+  .suggestions button {
+    align-items: center;
+    display: flex;
+    gap: 0.6rem;
+    padding: 0 var(--inset);
+  }
+
+  .target {
+    color: var(--color-text-subtle);
+    height: calc(var(--label-height) - 1rem);
+    margin: 0 0 1rem;
+  }
+
+  .target .icon[missing] {
+    display: none;
+  }
+
+  input {
+    font-size: 2rem;
+    font-weight: bold;
+    height: var(--input-height);
+    line-height: 1.25;
+    padding: 0 var(--inset);
+    width: 100%;
+  }
+
+  .reveal {
+    height: 0;
+    overflow: clip;
+    transition: height var(--transition-speed);
+  }
+
+  .suggestions:not(:empty) {
+    padding-top: var(--list-gap);
+  }
+
+  .suggestions button {
+    border-radius: 0.6rem;
+    cursor: pointer;
+    height: var(--suggestion-height);
+    transition: background-color var(--transition-speed);
+    width: 100%;
+  }
+
+  /* continued suggestions draw a continuous 1px line where the icon would sit */
+  .suggestions .glyph {
+    align-self: stretch;
+    position: relative;
+    width: 1.25rem;
+  }
+
+  .continued .glyph::before {
+    background: color-mix(
+      in srgb,
+      var(--color-text) 25%,
+      var(--color-background)
+    );
+    content: '';
+    inset: 0.5rem auto 0.5rem calc(50% - 0.5px);
+    position: absolute;
+    width: 1px;
+  }
+
+  li:has(> .continued) + li > .continued .glyph::before {
+    top: -1px;
+  }
+
+  li:has(+ li > .continued) > .continued .glyph::before {
+    bottom: -1px;
+  }
+
+  .text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .match {
+    color: var(--color-text-subtle);
+  }
+
+  .suggestions.pointing button:hover,
+  .suggestions:not(.pointing:has(button:hover)) .selected {
+    background-color: color-mix(in srgb, var(--color-text) 9%, transparent);
+  }
+
+  @media (min-width: 700px) and (hover: hover) {
+    /* golden-section input raised if a full list needs room, offset left of center */
+    form {
+      grid-template-columns: minmax(0, 36rem);
+      padding: clamp(
+          2rem,
+          38.2dvh - var(--label-height) - var(--input-height) / 2,
+          100dvh - 2rem - var(--label-height) - var(--input-height) -
+            var(--list-gap) - var(--suggestion-limit) * var(--suggestion-height)
+        )
+        1rem 2rem max(1rem, 50% - 10rem - var(--inset));
+    }
+
+    /* highlight spans the longest suggestion rather than the full column */
+    .suggestions {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      max-width: 100%;
+      width: fit-content;
+    }
+  }
 </style>
 
-<commands-component></commands-component>
-<search-component></search-component>
+<nav><menu class="commands"></menu></nav>
+
+<dialog aria-label="Search">
+  <form autocomplete="off" method="dialog" spellcheck="false">
+    <p class="target">
+      <span class="icon"></span>
+      <span></span>
+    </p>
+    <input aria-label="Search" type="text" />
+    <div class="reveal"><menu class="suggestions"></menu></div>
+  </form>
+</dialog>
