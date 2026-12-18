@@ -48,9 +48,12 @@
   const SERVICES = [
     { name: 'jellyfin', searchTemplate: '/web/#/search?query={}' },
     { icon: 'aurral', name: 'music' },
+    { icon: 'https://cdn.jsdelivr.net/npm/lucide-static/icons/bot.svg', name: 'ss-agent' },
     { name: 'sonarr', searchTemplate: '/add/new?term={}' },
     { name: 'radarr', searchTemplate: '/add/new?term={}' },
     { icon: 'syncthing', name: 'files' },
+    { icon: 'vaultwarden', name: 'vault' },
+    { name: 'ntfy' },
     { name: 'slskd' },
     { name: 'prowlarr', searchTemplate: '/search?query={}' },
     { name: 'nzbget' },
@@ -66,10 +69,10 @@
     ['f', { name: 'Cloudflare', url: 'https://dash.cloudflare.com' }],
     ['g', { name: 'GitHub', searchTemplate: '/search?q={}', suggestions: ['g/copilot', 'g/trending'], url: 'https://github.com' }],
     ['m', { icon: 'gmail', name: 'Gmail', searchTemplate: '/mail/u/0/#search/{}', url: 'https://mail.google.com/mail/u/0/#inbox' }],
-    ['o', { icon: 'googlemaps', name: 'Maps', searchTemplate: '/maps/search/{}', url: 'https://www.google.com/maps' }],
     ['q', { icon: 'quickbooks', name: 'QuickBooks', url: 'https://qbo.intuit.com' }],
     ['s', { name: 'Slack', url: 'https://app.slack.com/client/T03VB9LJ0AF' }],
     ['t', { icon: 'https://cdn.jsdelivr.net/gh/selfhst/icons/svg/ticktick.svg', name: 'TickTick', url: 'https://ticktick.com/webapp/#q/today/tasks' }],
+    ['w', { name: 'WorkOS', url: 'https://dashboard.workos.com' }],
     ['x', { name: 'Tailscale', suggestions: SERVICES.map(({ name }) => `x/${name}`), url: 'https://login.tailscale.com/admin' }],
     ...SERVICES.map(({ name, icon = name, searchTemplate }) => [`x/${name}`, { icon, searchTemplate, url: `https://${name}.xvyz.co` }]),
     ['y', { name: 'YouTube', searchTemplate: '/results?search_query={}', url: 'https://www.youtube.com/feed/subscriptions' }],
@@ -325,7 +328,10 @@
   const [targetIcon, targetLabel] = $('.target').children;
   const canHover = matchMedia('(hover: hover)');
 
-  form.style.setProperty('--suggestion-limit', CONFIG.suggestionLimit);
+  form.style.setProperty(
+    '--suggestion-limit',
+    Math.max(CONFIG.suggestionLimit, SERVICES.length)
+  );
 
   let lastSuggestions = [];
   let shownSuggestions = [];
@@ -474,11 +480,9 @@
     const local = localSuggestions(query);
     const lower = query.toLowerCase();
 
+    const limit = Math.max(CONFIG.suggestionLimit, local.length);
     const render = (extra) =>
-      renderSuggestions(
-        [...local, ...extra].slice(0, CONFIG.suggestionLimit),
-        query
-      );
+      renderSuggestions([...local, ...extra].slice(0, limit), query);
 
     const stale = lastSuggestions.filter(
       (s) => s.toLowerCase().includes(lower) && s.toLowerCase() !== lower
