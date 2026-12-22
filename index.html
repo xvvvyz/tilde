@@ -25,6 +25,7 @@
     --color-text: light-dark(#111, #eee);
     --font-family: SpaceGrotesk, -apple-system, Helvetica, sans-serif;
     --font-size: clamp(16px, 1.5vw, 18px);
+    --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
     --transition-speed: 200ms;
   }
 </style>
@@ -83,10 +84,9 @@
 
   const URL_RE = /^(https?:\/\/)?[\w-]+(\.[\w-]+)+\.?(:\d+)?(\/\S*)?$/i;
 
-  const ALL_SUGGESTIONS = [...COMMANDS].flatMap(([k, c]) => [
-    k,
-    ...(c.suggestions ?? []),
-  ]);
+  const ALL_SUGGESTIONS = [...COMMANDS].flatMap(
+    ([key, { suggestions = [] }]) => [key, ...suggestions]
+  );
 
   const ICONS = new Map();
 
@@ -102,22 +102,15 @@
     template.replace(/{}/g, encodeURIComponent(value));
 
   const splitOnce = (value, delimiter) => {
-    const i = value.indexOf(delimiter);
-
-    return i < 0
-      ? [value]
-      : [value.slice(0, i), value.slice(i + delimiter.length)];
+    const [head, ...rest] = value.split(delimiter);
+    return rest.length ? [head, rest.join(delimiter)] : [head];
   };
 
   const resolveIcon = ({ icon, url }) =>
     icon ?? new URL(url).hostname.split('.').at(-2);
 
   const resolveQueryIcon = ({ cmd, search, url }) =>
-    cmd
-      ? resolveIcon(cmd)
-      : search === undefined
-        ? WEB_ICON
-        : resolveIcon({ url });
+    cmd || search !== undefined ? resolveIcon(cmd ?? { url }) : WEB_ICON;
 
   function parseQuery(raw) {
     const query = raw.trim();
@@ -130,22 +123,14 @@
     let cmd = COMMANDS.get(query);
     if (cmd) return { cmd, query, url: cmd.url };
 
-    const [searchKey, rawSearch] = splitOnce(
-      query,
-      CONFIG.commandSearchDelimiter
-    );
-
-    cmd = COMMANDS.get(searchKey);
+    const [key, terms] = splitOnce(query, CONFIG.commandSearchDelimiter);
+    cmd = COMMANDS.get(key);
 
     if (cmd?.searchTemplate) {
-      const search = rawSearch.trim();
-
-      const url = fillTemplate(
-        decodeURI(new URL(cmd.searchTemplate, cmd.url).href),
-        search
-      );
-
-      return { cmd, key: searchKey, query, search, url };
+      const search = terms.trim();
+      const { href } = new URL(cmd.searchTemplate, cmd.url);
+      const url = fillTemplate(decodeURI(href), search);
+      return { cmd, key, query, search, url };
     }
 
     const [pathKey, path] = splitOnce(query, CONFIG.commandPathDelimiter);
@@ -155,30 +140,29 @@
       return { cmd, query, url: `${new URL(cmd.url).origin}/${path}` };
     }
 
-    return {
-      query,
-      search: query,
-      url: fillTemplate(CONFIG.defaultSearchTemplate, query),
-    };
+    const url = fillTemplate(CONFIG.defaultSearchTemplate, query);
+    return { query, search: query, url };
   }
 
   // own suggestions first, then matching parent and global entries
   function localSuggestions(query) {
-    const parent = query.split(CONFIG.commandPathDelimiter)[0];
-
-    const pool = [
-      ...(COMMANDS.get(parent)?.suggestions ?? []),
-      ...ALL_SUGGESTIONS,
-    ];
-
-    const set = new Set([
-      ...(COMMANDS.get(query)?.suggestions ?? []),
-      ...pool.filter((s) => s.includes(query)),
-    ]);
-
-    set.delete(query);
-    return [...set];
+    const own = (key) => COMMANDS.get(key)?.suggestions ?? [];
+    const [parent] = splitOnce(query, CONFIG.commandPathDelimiter);
+    const pool = [...own(parent), ...ALL_SUGGESTIONS];
+    const matches = pool.filter((s) => s.includes(query));
+    return [...new Set([...own(query), ...matches])].filter((s) => s !== query);
   }
+
+  const requestSuggestions = (search) =>
+    new Promise((resolve) => {
+      const script = el('script', {
+        src: `https://duckduckgo.com/ac/?callback=autocompleteCallback&q=${encodeURIComponent(search)}`,
+      });
+
+      window.autocompleteCallback = (res) => resolve(res.map((x) => x.phrase));
+      script.onload = script.onerror = () => (script.remove(), resolve([]));
+      document.head.append(script);
+    });
 
   let pendingSearch = null;
   let suggestionRequest = Promise.resolve([]);
@@ -188,35 +172,14 @@
     pendingSearch = search;
 
     return (suggestionRequest = suggestionRequest.then(() =>
-      search !== pendingSearch
-        ? []
-        : new Promise((resolve) => {
-            const lower = search.toLowerCase();
-
-            window.autocompleteCallback = (res) =>
-              resolve(res.map((x) => x.phrase).filter((p) => p !== lower));
-
-            const settle = () => {
-              script.remove();
-              resolve([]);
-            };
-
-            const script = el('script', {
-              onerror: settle,
-              onload: settle,
-              src: `https://duckduckgo.com/ac/?callback=autocompleteCallback&q=${encodeURIComponent(search)}`,
-            });
-
-            document.head.append(script);
-          })
+      search === pendingSearch ? requestSuggestions(search) : []
     ));
   }
 
   const fetchSvg = (url) =>
-    fetch(url).then(
-      (r) => (r.ok ? r.text() : null),
-      () => null
-    );
+    fetch(url)
+      .then((r) => (r.ok ? r.text() : null))
+      .catch(() => null);
 
   const isMulticolor = (svg) =>
     new Set(
@@ -239,24 +202,20 @@
     return lum > 0.06 && lum < 0.6 ? `#${hex}` : null;
   }
 
+  async function findLogo(icon) {
+    if (URL.canParse(icon)) return fetchSvg(icon);
+    const load = (template) => fetchSvg(fillTemplate(template, icon));
+    const logo = await load(CONFIG.logoTemplate);
+    if (logo && isMulticolor(logo)) return logo;
+    const mono = (await load(CONFIG.iconTemplate)) ?? logo;
+    return mono ?? load(CONFIG.fallbackIconTemplate);
+  }
+
   async function fetchIcon(icon) {
     const key = `logo:${icon}`;
-    let svg = localStorage.getItem(key);
-    if (svg) return svg;
-
-    if (URL.canParse(icon)) {
-      svg = await fetchSvg(icon);
-    } else {
-      const logo = await fetchSvg(fillTemplate(CONFIG.logoTemplate, icon));
-
-      svg =
-        logo && isMulticolor(logo)
-          ? logo
-          : ((await fetchSvg(fillTemplate(CONFIG.iconTemplate, icon))) ??
-            logo ??
-            (await fetchSvg(fillTemplate(CONFIG.fallbackIconTemplate, icon))));
-    }
-
+    const cached = localStorage.getItem(key);
+    if (cached) return cached;
+    const svg = await findLogo(icon);
     if (svg) localStorage.setItem(key, svg);
     return svg ?? '';
   }
@@ -278,72 +237,155 @@
     node.toggleAttribute('missing', !svg);
     if (!svg) return node.classList.remove('loaded', 'multicolor');
 
-    node.style.setProperty(
-      '--icon',
-      `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
-    );
-
+    const uri = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+    node.style.setProperty('--icon', `url("${uri}")`);
     node.style.setProperty('--icon-color', readBrandColor(svg));
     node.classList.toggle('multicolor', isMulticolor(svg));
     node.classList.add('loaded');
   }
 
+  const canHover = matchMedia('(hover: hover)');
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const linkTarget = CONFIG.openLinksInNewTab ? '_blank' : '_self';
+
   const commandsEl = $('.commands');
+  const commandPill = $('nav .pill');
+  const dialog = $('dialog');
+  const form = $('form');
+  const target = $('.target');
+  const [targetIcon, targetLabel] = target.children;
+  const input = $('input');
+  const echo = $('.echo > span');
+  const caret = $('.caret');
+  const reveal = $('.reveal');
+  const suggestionsEl = $('.suggestions');
+  const leavingEl = $('.leaving');
+  const suggestionPill = $('.reveal .pill');
 
   for (const [key, cmd] of COMMANDS) {
     if (!cmd.name) continue;
-    const icon = el('span', { className: 'icon' });
-    icon.dataset.fallback = cmd.name[0];
-    setIcon(icon, resolveIcon(cmd));
 
-    commandsEl.append(
-      el(
-        'li',
-        {},
-        el(
-          'a',
-          {
-            href: cmd.url,
-            rel: 'noopener noreferrer',
-            ...(CONFIG.openLinksInNewTab && { target: '_blank' }),
-          },
-          el(
-            'span',
-            { ariaHidden: 'true', className: 'glyph' },
-            icon,
-            el('span', { className: 'key' }, key)
-          ),
-          cmd.name
-        )
-      )
-    );
+    const li = el('li', {
+      innerHTML: `
+        <a href="${cmd.url}" rel="noopener noreferrer" target="${linkTarget}">
+          <span aria-hidden="true" class="glyph">
+            <span class="icon" data-fallback="${cmd.name[0]}"></span>
+            <span class="key">${key}</span>
+          </span>
+          ${cmd.name}
+        </a>`,
+    });
+
+    setIcon(li.querySelector('.icon'), resolveIcon(cmd));
+    commandsEl.append(li);
   }
 
-  const dialog = $('dialog');
-  const form = $('form');
-  const input = $('input');
-  const reveal = $('.reveal');
-  const suggestionsEl = $('.suggestions');
-  const [targetIcon, targetLabel] = $('.target').children;
-  const canHover = matchMedia('(hover: hover)');
-
-  form.style.setProperty(
-    '--suggestion-limit',
-    Math.max(CONFIG.suggestionLimit, SERVICES.length)
-  );
+  const maxRows = Math.max(CONFIG.suggestionLimit, SERVICES.length);
+  form.style.setProperty('--max-rows', maxRows);
 
   let lastSuggestions = [];
-  let shownSuggestions = [];
   let selectedIndex = -1;
   let typed = '';
 
-  const fit = () => (reveal.style.height = `${suggestionsEl.offsetHeight}px`);
+  const isOpen = () => dialog.classList.contains('visible');
   const iconFor = (query) => resolveQueryIcon(parseQuery(query));
+  const fit = () => (reveal.style.height = `${suggestionsEl.offsetHeight}px`);
+
+  const fadeIn = (node) => node.animate({ opacity: [0, 1] }, 120);
+
+  const fadeOut = (node) =>
+    (node.animate({ opacity: 0 }, 120).onfinish = () => node.remove());
+
+  const glide = (node, y) =>
+    reducedMotion.matches ||
+    node.animate(
+      { transform: [`translateY(${y}px)`, 'none'] },
+      { duration: 180, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
+    );
+
+  const blink = caret.animate(
+    { offset: [0, 0.5, 0.6, 0.9, 1], opacity: [1, 1, 0, 0, 1] },
+    { duration: 1100, iterations: Infinity }
+  );
+
+  const segmenter = new Intl.Segmenter();
+
+  // load bold up front so the first letter isn't measured in a fallback font
+  document.fonts.load('bold 1em SpaceGrotesk').then(renderCaret);
+
+  // mirror the input one element per character so new ones can fade in
+  function renderText() {
+    const segments = [...segmenter.segment(input.value)];
+    const letters = [...echo.children];
+
+    const changed = segments.findIndex(
+      ({ segment }, i) => segment !== letters[i]?.textContent
+    );
+
+    const kept = changed < 0 ? segments.length : changed;
+    letters.slice(kept).forEach((letter) => letter.remove());
+
+    for (const { index, segment } of segments.slice(kept)) {
+      const letter = el('span', { index, textContent: segment });
+      echo.append(letter);
+      if (index < input.selectionEnd) fadeIn(letter);
+    }
+
+    renderCaret();
+  }
+
+  function renderCaret() {
+    const { scrollLeft, selectionEnd, selectionStart } = input;
+    const letter = [...echo.children].findLast((l) => l.index < selectionEnd);
+    const { left } = echo.getBoundingClientRect();
+    const x = letter ? letter.getBoundingClientRect().right - left : 0;
+    echo.style.transform = `translateX(${-scrollLeft}px)`;
+    caret.style.transform = `translateX(${x - scrollLeft}px)`;
+    caret.hidden = selectionStart !== selectionEnd;
+    blink.currentTime = 0;
+  }
+
+  function setValue(value) {
+    input.value = value;
+    renderText();
+  }
+
+  function movePill(pill, item) {
+    if (item) {
+      pill.style.height = `${item.offsetHeight}px`;
+      pill.style.transform = `translate(${item.offsetLeft}px, ${item.offsetTop}px)`;
+      pill.style.width = `${item.offsetWidth}px`;
+      // flush so a hidden pill appears in place instead of gliding there
+      pill.getBoundingClientRect();
+    }
+
+    pill.classList.toggle('visible', Boolean(item));
+  }
+
+  function renderCommands() {
+    const hovered = canHover.matches && $('.commands li:hover');
+    const active = hovered || $('.commands li:has(:focus-visible)');
+
+    for (const li of commandsEl.children) {
+      li.classList.toggle('active', li === active);
+    }
+
+    movePill(commandPill, active);
+  }
+
+  // runs after the dialog fades out, or on reopen if that comes first
+  function clear() {
+    echo.replaceChildren();
+    suggestionsEl.replaceChildren();
+    movePill(suggestionPill);
+  }
 
   function open(show) {
+    clear();
     fit();
     dialog.show();
     input.focus();
+    renderCaret();
 
     // close before paint if no character was produced (e.g. Shift, Ctrl, Alt)
     requestAnimationFrame(() =>
@@ -356,119 +398,141 @@
     input.value = typed = '';
     selectedIndex = -1;
     input.blur();
-    suggestionsEl.innerHTML = '';
-    shownSuggestions = [];
     lastSuggestions = [];
-    if (immediate) dialog.close();
+    if (immediate) finishClose();
+  }
+
+  function finishClose() {
+    dialog.close();
+    clear();
   }
 
   function execute(query) {
-    const target = CONFIG.openLinksInNewTab ? '_blank' : '_self';
-    window.open(parseQuery(query).url, target, 'noopener noreferrer');
+    window.open(parseQuery(query).url, linkTarget, 'noopener noreferrer');
     close();
   }
 
   function setPointing(pointing) {
     suggestionsEl.classList.toggle('pointing', pointing);
-    renderTarget();
-  }
-
-  function renderSelection() {
-    [...suggestionsEl.querySelectorAll('button')].forEach((b, i) =>
-      b.classList.toggle('selected', i === selectedIndex)
-    );
+    renderActive();
   }
 
   // -1 represents what was typed, so cycling wraps back through it
   function moveSelection(step) {
-    const stops = shownSuggestions.length + 1;
-    if (stops === 1) return;
+    const rows = suggestionsEl.children;
+    const stops = rows.length + 1;
     selectedIndex = ((selectedIndex + 1 + step + stops) % stops) - 1;
-    input.value = shownSuggestions[selectedIndex] ?? typed;
+    setValue(rows[selectedIndex]?.dataset.suggestion ?? typed);
     input.focus();
-    renderSelection();
-    renderTarget();
+    renderActive();
   }
 
-  function renderTarget() {
-    const hovered = suggestionsEl.querySelector('.pointing button:hover');
-    const parsed = parseQuery(hovered?.dataset.suggestion ?? input.value);
-    setIcon(targetIcon, resolveQueryIcon(parsed));
+  function renderActive() {
+    const row =
+      $('.pointing li:hover') ?? suggestionsEl.children[selectedIndex];
 
-    targetLabel.textContent =
-      parsed.cmd?.name ??
-      (URL.canParse(parsed.url) ? new URL(parsed.url).hostname : '');
+    const parsed = parseQuery(row?.dataset.suggestion ?? input.value);
+    const label = parsed.cmd?.name ?? URL.parse(parsed.url)?.hostname ?? '';
+
+    if (label !== targetLabel.textContent && isOpen()) {
+      const old = target.cloneNode(true);
+      target.after(old);
+      fadeOut(old);
+      fadeIn(target);
+    }
+
+    targetLabel.textContent = label;
+    setIcon(targetIcon, resolveQueryIcon(parsed));
+    movePill(suggestionPill, row);
+  }
+
+  function renderRow(suggestion, query, icon, continued) {
+    const rows = [...suggestionsEl.children];
+    const row =
+      rows.find((r) => r.dataset.suggestion === suggestion) ?? el('li');
+
+    const glyph = el('span', { ariaHidden: 'true', className: 'glyph' });
+
+    if (!continued) {
+      const iconEl = el('span', { className: 'icon' });
+      setIcon(iconEl, icon);
+      glyph.append(iconEl);
+    }
+
+    const i = suggestion.toLowerCase().indexOf(query.toLowerCase());
+    const [start, end] = i < 0 ? [0, 0] : [i, i + query.length];
+
+    const text = el(
+      'span',
+      { className: 'text' },
+      suggestion.slice(0, start),
+      el('span', { className: 'match' }, suggestion.slice(start, end)),
+      suggestion.slice(end)
+    );
+
+    row.classList.toggle('continued', continued);
+    row.dataset.suggestion = suggestion;
+    row.replaceChildren(el('button', { type: 'button' }, glyph, text));
+    return row;
+  }
+
+  // surviving rows glide to their new slot, the rest crossfade
+  function replaceRows(rows) {
+    const origin = reveal.getBoundingClientRect().top;
+    const before = new Map();
+
+    for (const row of suggestionsEl.children) {
+      before.set(row, row.getBoundingClientRect().top - origin);
+    }
+
+    const leaving = [...before.keys()].filter((row) => !rows.includes(row));
+
+    for (const row of leaving) {
+      row.style.top = `${row.offsetTop}px`;
+      row.style.width = `${row.offsetWidth}px`;
+    }
+
+    leavingEl.append(...leaving);
+    leaving.forEach(fadeOut);
+    suggestionsEl.replaceChildren(...rows);
+    fit();
+
+    for (const row of rows) {
+      const y = before.get(row);
+      if (y === undefined) fadeIn(row);
+      else if (y !== row.offsetTop) glide(row, y - row.offsetTop);
+    }
   }
 
   function renderSuggestions(suggestions, query) {
-    const selected = selectedIndex < 0 ? null : input.value;
-
-    // group by icon in first-seen order so continuation lines stay unbroken
-    const groups = Map.groupBy(suggestions, iconFor);
-    shownSuggestions = [...groups.values()].flat();
-    const lowerQuery = query.toLowerCase();
+    const rows = [];
     let iconAbove = iconFor(typed);
 
-    suggestionsEl.replaceChildren(
-      ...[...groups].flatMap(([icon, items]) =>
-        items.map((suggestion) => {
-          const continued = icon === iconAbove;
-          iconAbove = icon;
-          const glyph = el('span', { ariaHidden: 'true', className: 'glyph' });
-
-          if (!continued) {
-            const iconEl = el('span', { className: 'icon' });
-            setIcon(iconEl, icon);
-            glyph.append(iconEl);
-          }
-
-          const i = suggestion.toLowerCase().indexOf(lowerQuery);
-
-          const text =
-            i < 0
-              ? [suggestion]
-              : [
-                  suggestion.slice(0, i),
-                  el(
-                    'span',
-                    { className: 'match' },
-                    suggestion.slice(i, i + query.length)
-                  ),
-                  suggestion.slice(i + query.length),
-                ];
-
-          const button = el(
-            'button',
-            { className: continued ? 'continued' : '', type: 'button' },
-            glyph,
-            el('span', { className: 'text' }, ...text)
-          );
-
-          button.dataset.suggestion = suggestion;
-          return el('li', {}, button);
-        })
-      )
-    );
-
-    fit();
-
-    if (selected !== null) {
-      selectedIndex = shownSuggestions.indexOf(selected);
-
-      if (selectedIndex < 0) {
-        input.value = typed;
-        renderTarget();
+    // group by icon in first-seen order so continuation lines stay unbroken
+    for (const [icon, group] of Map.groupBy(suggestions, iconFor)) {
+      for (const suggestion of group) {
+        rows.push(renderRow(suggestion, query, icon, icon === iconAbove));
+        iconAbove = icon;
       }
     }
 
-    renderSelection();
+    replaceRows(rows);
+
+    if (selectedIndex >= 0) {
+      const isSelected = (row) => row.dataset.suggestion === input.value;
+      selectedIndex = rows.findIndex(isSelected);
+      if (selectedIndex < 0) setValue(typed);
+    }
+
+    renderActive();
   }
 
   async function onInput() {
     typed = input.value;
     selectedIndex = -1;
+    renderText();
     const { key, query, search } = parseQuery(typed);
-    renderTarget();
+    renderActive();
 
     if (!query) {
       // keep dialog open on touch so clearing doesn't dismiss the keyboard
@@ -501,23 +565,31 @@
 
   form.addEventListener('submit', () => execute(input.value));
   input.addEventListener('input', onInput);
+  input.addEventListener('scroll', renderCaret);
 
-  dialog.addEventListener('transitionend', (e) => {
-    if (e.target === dialog && !dialog.classList.contains('visible')) {
-      dialog.close();
-    }
+  document.addEventListener('selectionchange', () => {
+    if (isOpen()) renderCaret();
   });
 
-  suggestionsEl.addEventListener('pointerleave', renderTarget);
+  dialog.addEventListener('transitionend', (e) => {
+    if (e.target === dialog && !isOpen()) finishClose();
+  });
+
+  for (const type of ['focusin', 'focusout', 'pointerleave', 'pointerover']) {
+    commandsEl.addEventListener(type, renderCommands);
+  }
+
+  addEventListener('resize', renderCommands);
+  suggestionsEl.addEventListener('pointerleave', renderActive);
   suggestionsEl.addEventListener('pointermove', () => setPointing(true));
 
   suggestionsEl.addEventListener('click', (e) => {
-    const button = e.target.closest('button');
-    if (button) execute(button.dataset.suggestion);
+    const row = e.target.closest('li');
+    if (row) execute(row.dataset.suggestion);
   });
 
   document.addEventListener('click', (e) => {
-    if (!dialog.classList.contains('visible')) {
+    if (!isOpen()) {
       if (!canHover.matches && !e.target.closest('a')) open(true);
     } else if (!input.contains(e.target) && !suggestionsEl.contains(e.target)) {
       close();
@@ -525,7 +597,7 @@
   });
 
   document.addEventListener('paste', (e) => {
-    if (dialog.classList.contains('visible')) return;
+    if (isOpen()) return;
     const text = e.clipboardData?.getData('text');
     if (!text) return;
     e.preventDefault();
@@ -537,33 +609,23 @@
   document.addEventListener('keydown', (e) => {
     setPointing(false);
 
-    if (!dialog.classList.contains('visible')) {
-      if (e.key === 'Escape') {
-        if (dialog.open) close(true);
-      } else {
-        open();
-      }
-
+    if (!isOpen()) {
+      if (e.key !== 'Escape') open();
+      else if (dialog.open) close(true);
       return;
     }
 
     if (e.key === 'Escape') return close();
     const combo = `${e.altKey ? 'a' : ''}${e.ctrlKey ? 'c' : ''}${e.metaKey ? 'm' : ''}${e.shiftKey ? 's' : ''}-${e.key}`;
 
-    const step = /^-(ArrowDown|Tab)$|^c-n$/.test(combo)
-      ? 1
-      : /^-ArrowUp$|^c-p$|^s-Tab$/.test(combo)
-        ? -1
-        : 0;
+    const down = /^-(ArrowDown|Tab)$|^c-n$/.test(combo);
+    const up = /^-ArrowUp$|^c-p$|^s-Tab$/.test(combo);
+    const step = down - up;
 
     if (step || e.key === 'Tab') {
       e.preventDefault();
       if (step) moveSelection(step);
-    } else if (
-      (e.key.length === 1 || e.key === 'Backspace') &&
-      !e.ctrlKey &&
-      !e.metaKey
-    ) {
+    } else if (/^[as]*-(.|Backspace)$/.test(combo)) {
       input.focus();
     }
   });
@@ -639,13 +701,27 @@
 
   nav {
     display: grid;
+    isolation: isolate;
     min-height: 100dvh;
     padding: 3rem 1rem;
     place-items: center;
+    position: relative;
   }
 
   .commands {
     display: grid;
+
+    @media (min-width: 400px) {
+      grid-template-columns: repeat(2, auto);
+    }
+
+    @media (min-width: 720px) {
+      grid-template-columns: repeat(4, auto);
+    }
+
+    @media (min-width: 1200px) {
+      grid-template-columns: repeat(6, auto);
+    }
   }
 
   .commands a {
@@ -656,7 +732,6 @@
     outline: 0;
     padding: 0.6rem 1.5rem;
     text-decoration: none;
-    transition: opacity var(--transition-speed);
     white-space: nowrap;
   }
 
@@ -668,51 +743,32 @@
 
   .commands .glyph > * {
     grid-area: 1 / 1;
+    transition: 250ms var(--ease);
   }
 
-  .key {
+  li:not(.active) .key,
+  .active .icon {
     opacity: 0;
-    transition: opacity var(--transition-speed);
+    scale: 0.8;
   }
 
-  .commands a:focus-visible .icon {
+  .active .glyph > * {
+    transition-duration: 120ms;
+  }
+
+  .pill {
+    background: color-mix(in srgb, var(--color-text) 9%, transparent);
+    border-radius: 0.6rem;
+    inset: 0 auto auto 0;
     opacity: 0;
+    position: absolute;
+    transition: opacity 120ms;
+    z-index: -1;
   }
 
-  .commands a:focus-visible .key {
+  .pill.visible {
     opacity: 1;
-  }
-
-  @media (hover: hover) {
-    .commands:has(a:hover) a:not(:hover) {
-      opacity: 0.55;
-    }
-
-    .commands a:hover .icon {
-      opacity: 0;
-    }
-
-    .commands a:hover .key {
-      opacity: 1;
-    }
-  }
-
-  @media (min-width: 400px) {
-    .commands {
-      grid-template-columns: repeat(2, auto);
-    }
-  }
-
-  @media (min-width: 720px) {
-    .commands {
-      grid-template-columns: repeat(4, auto);
-    }
-  }
-
-  @media (min-width: 1200px) {
-    .commands {
-      grid-template-columns: repeat(6, auto);
-    }
+    transition: 180ms var(--ease);
   }
 
   dialog {
@@ -724,9 +780,7 @@
     opacity: 0;
     padding: 0;
     transform: translateY(10px);
-    transition:
-      opacity var(--transition-speed),
-      transform var(--transition-speed);
+    transition: var(--transition-speed);
     width: 100%;
   }
 
@@ -740,8 +794,8 @@
     --input-height: 2.5rem;
     --inset: 0.75rem;
     --label-height: 2.4rem;
-    --list-gap: 1rem;
-    --suggestion-height: 2.4rem;
+    --list-gap: round(1rem, 1px);
+    --suggestion-height: round(2.4rem, 1px);
     align-content: start;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -749,7 +803,7 @@
   }
 
   .target,
-  .suggestions button {
+  .reveal button {
     align-items: center;
     display: flex;
     gap: 0.6rem;
@@ -758,6 +812,7 @@
 
   .target {
     color: var(--color-text-subtle);
+    grid-area: 1 / 1;
     height: calc(var(--label-height) - 1rem);
     margin: 0 0 1rem;
   }
@@ -766,57 +821,109 @@
     display: none;
   }
 
-  input {
+  .field {
     font-size: 2rem;
     font-weight: bold;
     height: var(--input-height);
     line-height: 1.25;
+    position: relative;
+
+    /* webkit can't kern across the .echo letters, so don't kern the input */
+    @supports (background: -webkit-named-image(i)) {
+      font-kerning: none;
+    }
+  }
+
+  /* .echo paints the text; the input keeps editing, selection, and a11y */
+  input {
+    color: transparent;
+    height: 100%;
     padding: 0 var(--inset);
     width: 100%;
+
+    &::selection {
+      background: color-mix(in srgb, var(--color-text) 20%, transparent);
+      color: transparent;
+    }
+  }
+
+  .echo {
+    inset: 0;
+    mask: linear-gradient(
+      to right,
+      transparent,
+      #000 var(--inset) calc(100% - var(--inset)),
+      transparent
+    );
+    overflow: clip;
+    padding: 0 var(--inset);
+    pointer-events: none;
+    position: absolute;
+    white-space: pre;
+  }
+
+  .echo > span {
+    display: inline-block;
+  }
+
+  .caret {
+    background: currentColor;
+    border-radius: 1px;
+    height: 1.1em;
+    inset: calc(50% - 0.55em) auto auto var(--inset);
+    pointer-events: none;
+    position: absolute;
+    transition: transform 100ms var(--ease);
+    width: 2px;
+  }
+
+  input:not(:focus) ~ .caret {
+    display: none;
   }
 
   .reveal {
     height: 0;
+    isolation: isolate;
     overflow: clip;
-    transition: height var(--transition-speed);
+    position: relative;
+    transition: height 180ms var(--ease);
+  }
+
+  .leaving li {
+    pointer-events: none;
+    position: absolute;
   }
 
   .suggestions:not(:empty) {
     padding-top: var(--list-gap);
   }
 
-  .suggestions button {
-    border-radius: 0.6rem;
+  .reveal button {
     cursor: pointer;
     height: var(--suggestion-height);
-    transition: background-color var(--transition-speed);
     width: 100%;
   }
 
   /* continued suggestions draw a continuous 1px line where the icon would sit */
-  .suggestions .glyph {
+  .reveal .glyph {
     align-self: stretch;
     position: relative;
     width: 1.25rem;
   }
 
   .continued .glyph::before {
-    background: color-mix(
-      in srgb,
-      var(--color-text) 25%,
-      var(--color-background)
-    );
+    background: color-mix(in srgb, currentColor 25%, var(--color-background));
     content: '';
     inset: 0.5rem auto 0.5rem calc(50% - 0.5px);
     position: absolute;
     width: 1px;
   }
 
-  li:has(> .continued) + li > .continued .glyph::before {
+  .continued + .continued .glyph::before {
     top: -1px;
   }
 
-  li:has(+ li > .continued) > .continued .glyph::before {
+  .continued:has(+ .continued) .glyph::before {
     bottom: -1px;
   }
 
@@ -830,11 +937,6 @@
     color: var(--color-text-subtle);
   }
 
-  .suggestions.pointing button:hover,
-  .suggestions:not(.pointing:has(button:hover)) .selected {
-    background-color: color-mix(in srgb, var(--color-text) 9%, transparent);
-  }
-
   @media (min-width: 700px) and (hover: hover) {
     /* golden-section input raised if a full list needs room, offset left of center */
     form {
@@ -843,7 +945,7 @@
           2rem,
           38.2dvh - var(--label-height) - var(--input-height) / 2,
           100dvh - 2rem - var(--label-height) - var(--input-height) -
-            var(--list-gap) - var(--suggestion-limit) * var(--suggestion-height)
+            var(--list-gap) - var(--max-rows) * var(--suggestion-height)
         )
         1rem 2rem max(1rem, 50% - 10rem - var(--inset));
     }
@@ -856,9 +958,18 @@
       width: fit-content;
     }
   }
+
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      transition-property: opacity !important;
+    }
+  }
 </style>
 
-<nav><menu class="commands"></menu></nav>
+<nav>
+  <menu class="commands"></menu>
+  <div class="pill"></div>
+</nav>
 
 <dialog aria-label="Search">
   <form autocomplete="off" method="dialog" spellcheck="false">
@@ -866,7 +977,15 @@
       <span class="icon"></span>
       <span></span>
     </p>
-    <input aria-label="Search" type="text" />
-    <div class="reveal"><menu class="suggestions"></menu></div>
+    <div class="field">
+      <input aria-label="Search" type="text" />
+      <div aria-hidden="true" class="echo"><span></span></div>
+      <span class="caret"></span>
+    </div>
+    <div class="reveal">
+      <menu class="suggestions"></menu>
+      <menu aria-hidden="true" class="leaving"></menu>
+      <div class="pill"></div>
+    </div>
   </form>
 </dialog>
