@@ -25,8 +25,10 @@
     --color-text: light-dark(#111, #eee);
     --font-family: SpaceGrotesk, -apple-system, Helvetica, sans-serif;
     --font-size: clamp(16px, 1.5vw, 18px);
-    --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
-    --transition-speed: 200ms;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --enter: 240ms;
+    --exit: 120ms;
+    --rise: 8px;
   }
 </style>
 
@@ -113,11 +115,8 @@
 
   function parseQuery(raw) {
     const query = raw.trim();
-    const urlMatch = query.match(URL_RE);
-
-    if (urlMatch) {
-      return { query, url: urlMatch[1] ? query : `https://${query}` };
-    }
+    const match = query.match(URL_RE);
+    if (match) return { query, url: match[1] ? query : `https://${query}` };
 
     let cmd = COMMANDS.get(query);
     if (cmd) return { cmd, query, url: cmd.url };
@@ -233,14 +232,12 @@
       if (node.dataset.icon !== icon) return;
     }
 
-    node.toggleAttribute('missing', !svg);
-    if (!svg) return node.classList.remove('loaded', 'multicolor');
-
     const uri = `data:image/svg+xml,${encodeURIComponent(svg)}`;
     node.style.setProperty('--icon', `url("${uri}")`);
     node.style.setProperty('--icon-color', readBrandColor(svg));
+    node.toggleAttribute('missing', !svg);
+    node.classList.toggle('loaded', Boolean(svg));
     node.classList.toggle('multicolor', isMulticolor(svg));
-    node.classList.add('loaded');
   }
 
   const canHover = matchMedia('(hover: hover)');
@@ -290,44 +287,51 @@
   const iconFor = (query) => resolveQueryIcon(parseQuery(query));
   const fit = () => (reveal.style.height = `${suggestionsEl.offsetHeight}px`);
 
-  const fadeIn = (node) => node.animate({ opacity: [0, 1] }, 120);
+  const rootStyle = getComputedStyle(document.documentElement);
+  const easing = rootStyle.getPropertyValue('--ease');
+  const duration = parseFloat(rootStyle.getPropertyValue('--enter'));
+  const exitDuration = parseFloat(rootStyle.getPropertyValue('--exit'));
 
-  const fadeOut = (node) =>
-    (node.animate({ opacity: 0 }, 120).onfinish = () => node.remove());
+  const FADE_IN = { opacity: [0, 1] };
+  const RISE_IN = { opacity: [0, 1], translate: ['0 var(--rise)', '0'] };
+  const FADE_OUT = { opacity: 0 };
+  const RISE_OUT = { opacity: 0, translate: '0 calc(-1 * var(--rise))' };
 
-  const glide = (node, y) =>
-    reducedMotion.matches ||
-    node.animate(
-      { transform: [`translateY(${y}px)`, 'none'] },
-      { duration: 180, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
-    );
+  // additive so interrupted glides blend instead of restarting
+  const glideFrom = (y) => ({ composite: 'add', translate: [`0 ${y}px`, '0'] });
+
+  const enter = (node, keyframes, delay = 0) =>
+    node.animate(keyframes, { delay, duration, easing, fill: 'backwards' });
+
+  const leave = (node, keyframes) =>
+    (node.animate(keyframes, {
+      duration: exitDuration,
+      easing: 'ease-out',
+      fill: 'forwards',
+    }).onfinish = () => node.remove());
 
   const blink = caret.animate(
     { offset: [0, 0.5, 0.6, 0.9, 1], opacity: [1, 1, 0, 0, 1] },
     { duration: 1100, iterations: Infinity }
   );
 
-  const segmenter = new Intl.Segmenter();
-
   // load bold up front so the first letter isn't measured in a fallback font
   document.fonts.load('bold 1em SpaceGrotesk').then(renderCaret);
 
   // mirror the input one element per character so new ones can fade in
   function renderText() {
-    const segments = [...segmenter.segment(input.value)];
+    const segments = [...new Intl.Segmenter().segment(input.value)];
     const letters = [...echo.children];
-
-    const changed = segments.findIndex(
-      ({ segment }, i) => segment !== letters[i]?.textContent
-    );
-
-    const kept = changed < 0 ? segments.length : changed;
+    const isKept = (l, i) => l?.textContent === segments[i].segment;
+    let kept = 0;
+    while (kept < segments.length && isKept(letters[kept], kept)) kept++;
     letters.slice(kept).forEach((letter) => letter.remove());
 
     for (const { index, segment } of segments.slice(kept)) {
       const letter = el('span', { index, textContent: segment });
       echo.append(letter);
-      if (index < input.selectionEnd) fadeIn(letter);
+      // the first letter arrives with the dialog
+      if (isOpen() && index < input.selectionEnd) enter(letter, FADE_IN);
     }
 
     renderCaret();
@@ -352,7 +356,7 @@
   function movePill(pill, item) {
     if (item) {
       pill.style.height = `${item.offsetHeight}px`;
-      pill.style.transform = `translate(${item.offsetLeft}px, ${item.offsetTop}px)`;
+      pill.style.translate = `${item.offsetLeft}px ${item.offsetTop}px`;
       pill.style.width = `${item.offsetWidth}px`;
       // flush so a hidden pill appears in place instead of gliding there
       pill.getBoundingClientRect();
@@ -376,12 +380,12 @@
   function clear() {
     echo.replaceChildren();
     suggestionsEl.replaceChildren();
+    fit();
     movePill(suggestionPill);
   }
 
   function open(show) {
     clear();
-    fit();
     dialog.show();
     input.focus();
     renderCaret();
@@ -436,8 +440,8 @@
     if (label !== targetLabel.textContent && isOpen()) {
       const old = target.cloneNode(true);
       target.after(old);
-      fadeOut(old);
-      fadeIn(target);
+      leave(old, RISE_OUT);
+      enter(target, RISE_IN);
     }
 
     targetLabel.textContent = label;
@@ -445,18 +449,16 @@
     movePill(suggestionPill, row);
   }
 
-  function renderRow(suggestion, query, icon, continued) {
+  function renderRow(suggestion, query, above) {
+    const icon = iconFor(suggestion);
+    const continued = icon === iconFor(above);
     const rows = [...suggestionsEl.children];
     const row =
       rows.find((r) => r.dataset.suggestion === suggestion) ?? el('li');
 
-    const glyph = el('span', { ariaHidden: 'true', className: 'glyph' });
-
-    if (!continued) {
-      const iconEl = el('span', { className: 'icon' });
-      setIcon(iconEl, icon);
-      glyph.append(iconEl);
-    }
+    const logo = el('span', { className: 'icon' });
+    if (!continued) setIcon(logo, icon);
+    const glyph = el('span', { ariaHidden: 'true', className: 'glyph' }, logo);
 
     const i = suggestion.toLowerCase().indexOf(query.toLowerCase());
     const [start, end] = i < 0 ? [0, 0] : [i, i + query.length];
@@ -475,16 +477,11 @@
     return row;
   }
 
-  // surviving rows glide to their new slot, the rest crossfade
+  // surviving rows glide to their new slot while new ones cascade in
   function replaceRows(rows) {
-    const origin = reveal.getBoundingClientRect().top;
-    const before = new Map();
-
-    for (const row of suggestionsEl.children) {
-      before.set(row, row.getBoundingClientRect().top - origin);
-    }
-
-    const leaving = [...before.keys()].filter((row) => !rows.includes(row));
+    const current = [...suggestionsEl.children];
+    const before = new Map(current.map((row) => [row, row.offsetTop]));
+    const leaving = current.filter((row) => !rows.includes(row));
 
     for (const row of leaving) {
       row.style.top = `${row.offsetTop}px`;
@@ -492,28 +489,26 @@
     }
 
     leavingEl.append(...leaving);
-    leaving.forEach(fadeOut);
+    leaving.forEach((row) => leave(row, FADE_OUT));
     suggestionsEl.replaceChildren(...rows);
     fit();
 
+    let entered = 0;
+
     for (const row of rows) {
       const y = before.get(row);
-      if (y === undefined) fadeIn(row);
-      else if (y !== row.offsetTop) glide(row, y - row.offsetTop);
+      if (y === undefined) enter(row, RISE_IN, 15 * entered++);
+      else if (!reducedMotion.matches) enter(row, glideFrom(y - row.offsetTop));
     }
   }
 
   function renderSuggestions(suggestions, query) {
-    const rows = [];
-    let iconAbove = iconFor(typed);
-
     // group by icon in first-seen order so continuation lines stay unbroken
-    for (const [icon, group] of Map.groupBy(suggestions, iconFor)) {
-      for (const suggestion of group) {
-        rows.push(renderRow(suggestion, query, icon, icon === iconAbove));
-        iconAbove = icon;
-      }
-    }
+    const sorted = [...Map.groupBy(suggestions, iconFor).values()].flat();
+
+    const rows = sorted.map((suggestion, i) =>
+      renderRow(suggestion, query, sorted[i - 1] ?? typed)
+    );
 
     replaceRows(rows);
 
@@ -555,10 +550,8 @@
     const results = await fetchSuggestions(search);
     if (typed.trim() !== query) return;
 
-    lastSuggestions = key
-      ? results.map((s) => `${key}${CONFIG.commandSearchDelimiter}${s}`)
-      : results;
-
+    const prefix = key ? key + CONFIG.commandSearchDelimiter : '';
+    lastSuggestions = results.map((s) => prefix + s);
     render(lastSuggestions.filter((s) => s.toLowerCase() !== lower));
   }
 
@@ -672,16 +665,15 @@
     flex: none;
     font-weight: bold;
     height: 1.25rem;
-    opacity: 0;
     padding: 1px;
     place-items: center;
     text-transform: uppercase;
-    transition: opacity var(--transition-speed);
+    transition: opacity var(--enter) var(--ease);
     width: 1.25rem;
   }
 
-  .icon:is(.loaded, [missing]) {
-    opacity: 1;
+  .icon:not(.loaded, [missing]) {
+    opacity: 0;
   }
 
   .icon.loaded {
@@ -705,6 +697,16 @@
     padding: 3rem 1rem;
     place-items: center;
     position: relative;
+    transition: var(--enter) var(--ease) 60ms;
+    transition-property: opacity, translate;
+  }
+
+  /* the grid lifts away as the dialog rises into its place */
+  nav:has(~ dialog.visible) {
+    opacity: 0;
+    transition-delay: 0s;
+    transition-duration: var(--exit), var(--enter);
+    translate: 0 calc(-1 * var(--rise));
   }
 
   .commands {
@@ -742,32 +744,34 @@
 
   .commands .glyph > * {
     grid-area: 1 / 1;
-    transition: 250ms var(--ease);
+    transition: var(--enter) var(--ease);
   }
 
   li:not(.active) .key,
   .active .icon {
+    filter: blur(3px);
     opacity: 0;
-    scale: 0.8;
-  }
-
-  .active .glyph > * {
-    transition-duration: 120ms;
+    scale: 0.7;
   }
 
   .pill {
     background: color-mix(in srgb, var(--color-text) 9%, transparent);
     border-radius: 0.6rem;
     inset: 0 auto auto 0;
-    opacity: 0;
     position: absolute;
-    transition: opacity 120ms;
+    transition: var(--enter) var(--ease);
     z-index: -1;
   }
 
-  .pill.visible {
-    opacity: 1;
-    transition: 180ms var(--ease);
+  .pill:not(.visible) {
+    opacity: 0;
+    scale: 0.96;
+    transition: var(--exit) ease-out;
+    transition-property: opacity, scale;
+  }
+
+  menu:active ~ .pill {
+    scale: 0.98;
   }
 
   dialog {
@@ -776,16 +780,18 @@
     color: inherit;
     height: 100%;
     inset: 0;
-    opacity: 0;
     padding: 0;
-    transform: translateY(10px);
-    transition: var(--transition-speed);
+    transition: opacity var(--enter) var(--ease);
     width: 100%;
   }
 
-  dialog.visible {
-    opacity: 1;
-    transform: none;
+  dialog:not(.visible) {
+    opacity: 0;
+    transition: opacity var(--exit) ease-out;
+
+    form {
+      translate: 0 var(--rise);
+    }
   }
 
   /* --inset aligns label, input, and suggestions; minmax(0, 1fr) enables ellipsis */
@@ -799,6 +805,7 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     padding: 3rem 1rem 0;
+    transition: translate var(--enter) var(--ease);
   }
 
   .target,
@@ -872,7 +879,7 @@
     inset: calc(50% - 0.55em) auto auto var(--inset);
     pointer-events: none;
     position: absolute;
-    transition: transform 100ms var(--ease);
+    transition: transform var(--exit) var(--ease);
     width: 2px;
   }
 
@@ -885,7 +892,7 @@
     isolation: isolate;
     overflow: clip;
     position: relative;
-    transition: height 180ms var(--ease);
+    transition: height var(--enter) var(--ease);
   }
 
   .leaving li {
@@ -919,11 +926,7 @@
   }
 
   .continued + .continued .glyph::before {
-    top: -1px;
-  }
-
-  .continued:has(+ .continued) .glyph::before {
-    bottom: -1px;
+    top: calc(-0.5rem - 1px);
   }
 
   .text {
@@ -960,6 +963,9 @@
 
   @media (prefers-reduced-motion: reduce) {
     * {
+      --rise: 0px;
+      filter: none !important;
+      scale: none !important;
       transition-property: opacity !important;
     }
   }
